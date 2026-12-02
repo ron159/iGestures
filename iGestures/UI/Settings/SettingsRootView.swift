@@ -14,6 +14,7 @@ struct SettingsRootView: View {
 
   var body: some View {
     GesturesSettingsView(model: model)
+      // The hosting controller derives the window minimum from these bounds.
       .frame(
         minWidth: Self.minimumContentSize.width,
         idealWidth: 1_100,
@@ -22,72 +23,9 @@ struct SettingsRootView: View {
         idealHeight: 700,
         maxHeight: .infinity
       )
-      .background(
-        WindowMinimumSizeConfigurator(
-          minimumSize: Self.minimumContentSize
-        )
-      )
       .preferredColorScheme(
         model.interfaceAppearance.preferredColorScheme
       )
-  }
-}
-
-private struct WindowMinimumSizeConfigurator: NSViewRepresentable {
-  let minimumSize: NSSize
-
-  func makeNSView(context: Context) -> WindowMinimumSizeView {
-    WindowMinimumSizeView(minimumSize: minimumSize)
-  }
-
-  func updateNSView(
-    _ nsView: WindowMinimumSizeView,
-    context: Context
-  ) {
-    nsView.minimumSize = minimumSize
-  }
-}
-
-private final class WindowMinimumSizeView: NSView {
-  var minimumSize: NSSize {
-    didSet {
-      configureWindow()
-    }
-  }
-
-  init(minimumSize: NSSize) {
-    self.minimumSize = minimumSize
-    super.init(frame: .zero)
-  }
-
-  @available(*, unavailable)
-  required init?(coder: NSCoder) {
-    fatalError("init(coder:) has not been implemented")
-  }
-
-  override func viewDidMoveToWindow() {
-    super.viewDidMoveToWindow()
-    configureWindow()
-  }
-
-  private func configureWindow() {
-    guard let window else { return }
-    window.contentMinSize = minimumSize
-
-    let contentSize = window.contentLayoutRect.size
-    guard
-      contentSize.width < minimumSize.width
-        || contentSize.height < minimumSize.height
-    else {
-      return
-    }
-
-    window.setContentSize(
-      NSSize(
-        width: max(contentSize.width, minimumSize.width),
-        height: max(contentSize.height, minimumSize.height)
-      )
-    )
   }
 }
 

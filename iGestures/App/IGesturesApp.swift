@@ -280,7 +280,6 @@ private final class SettingsWindowController:
       window.titlebarSeparatorStyle = .none
       window.isMovableByWindowBackground = true
     }
-    window.contentMinSize = SettingsRootView.minimumContentSize
     window.isReleasedWhenClosed = false
     window.center()
     window.setFrameAutosaveName("iGestures.SettingsWindow")
