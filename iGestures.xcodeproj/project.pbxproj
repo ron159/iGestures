@@ -70,6 +70,7 @@
 		A20000000000000000000050 /* GestureAssistance.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000050 /* GestureAssistance.swift */; };
 		A20000000000000000000051 /* GestureHelpView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000051 /* GestureHelpView.swift */; };
 		A20000000000000000000052 /* GestureAssistanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000052 /* GestureAssistanceTests.swift */; };
+		A20000000000000000000054 /* SettingsWindowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000054 /* SettingsWindowTests.swift */; };
 		A20000000000000000000053 /* LiquidGlassSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000053 /* LiquidGlassSupport.swift */; };
 /* End PBXBuildFile section */
 
@@ -151,6 +152,7 @@
 		A21000000000000000000050 /* GestureAssistance.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureAssistance.swift; sourceTree = "<group>"; };
 		A21000000000000000000051 /* GestureHelpView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureHelpView.swift; sourceTree = "<group>"; };
 		A21000000000000000000052 /* GestureAssistanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureAssistanceTests.swift; sourceTree = "<group>"; };
+		A21000000000000000000054 /* SettingsWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindowTests.swift; sourceTree = "<group>"; };
 		A21000000000000000000053 /* LiquidGlassSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiquidGlassSupport.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -283,6 +285,7 @@
 				A2100000000000000000000C /* GestureNormalizerTests.swift */,
 				A2100000000000000000000D /* GestureRecognizerTests.swift */,
 				A21000000000000000000052 /* GestureAssistanceTests.swift */,
+				A21000000000000000000054 /* SettingsWindowTests.swift */,
 				A21000000000000000000011 /* GestureSessionTests.swift */,
 				A21000000000000000000028 /* GestureTrainingSessionTests.swift */,
 				A2100000000000000000002C /* LoginItemControllerTests.swift */,
@@ -527,6 +530,7 @@
 				A20000000000000000000009 /* GestureNormalizerTests.swift in Sources */,
 				A2000000000000000000000A /* GestureRecognizerTests.swift in Sources */,
 				A20000000000000000000052 /* GestureAssistanceTests.swift in Sources */,
+				A20000000000000000000054 /* SettingsWindowTests.swift in Sources */,
 				A2000000000000000000000E /* GestureSessionTests.swift in Sources */,
 				A20000000000000000000025 /* GestureTrainingSessionTests.swift in Sources */,
 				A20000000000000000000029 /* LoginItemControllerTests.swift in Sources */,
