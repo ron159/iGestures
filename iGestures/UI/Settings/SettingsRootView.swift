@@ -12,6 +12,13 @@ struct SettingsRootView: View {
 
   let model: AppModel
 
+  func makeHostingController(for window: NSWindow) -> NSHostingController<Self> {
+    let controller = NSHostingController(rootView: self)
+    // Give the split view a layout area before AppKit attaches it to the window.
+    controller.view.frame = window.contentLayoutRect
+    return controller
+  }
+
   var body: some View {
     GesturesSettingsView(model: model)
       // The hosting controller derives the window minimum from these bounds.
