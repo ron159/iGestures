@@ -248,9 +248,6 @@ private final class SettingsWindowController:
   }
 
   private func makeWindowController() -> NSWindowController {
-    let hostingController = NSHostingController(
-      rootView: SettingsRootView(model: model)
-    )
     let window = NSWindow(
       contentRect: NSRect(
         origin: .zero,
@@ -266,7 +263,8 @@ private final class SettingsWindowController:
       backing: .buffered,
       defer: false
     )
-    window.contentViewController = hostingController
+    window.contentViewController = SettingsRootView(model: model)
+      .makeHostingController(for: window)
     #if DEBUG
       window.title = "iGestures Debug"
     #else
