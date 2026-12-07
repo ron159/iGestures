@@ -10,6 +10,14 @@ enum SettingsSidebarMetrics {
 struct SettingsRootView: View {
   static let minimumContentSize = NSSize(width: 900, height: 600)
 
+  static func usesSplitView(
+    on version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+  ) -> Bool {
+    // NavigationSplitView can repeatedly invalidate window constraints on macOS 27.0.x.
+    if version.majorVersion == 27 && version.minorVersion == 0 { return false }
+    return version.majorVersion >= 26
+  }
+
   let model: AppModel
 
   func makeHostingController(for window: NSWindow) -> NSHostingController<Self> {

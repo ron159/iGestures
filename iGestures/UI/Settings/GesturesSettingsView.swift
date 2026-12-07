@@ -287,7 +287,7 @@ struct GesturesSettingsView: View {
 
   var body: some View {
     Group {
-      if #available(macOS 26.0, *) {
+      if #available(macOS 26.0, *), SettingsRootView.usesSplitView() {
         modernWorkspace
       } else {
         legacyWorkspace

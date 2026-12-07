@@ -270,7 +270,7 @@ private final class SettingsWindowController:
     #else
       window.title = "iGestures"
     #endif
-    if #available(macOS 26.0, *) {
+    if SettingsRootView.usesSplitView() {
       window.toolbarStyle = .unified
     } else {
       window.titleVisibility = .hidden
