@@ -6,6 +6,20 @@ import XCTest
 
 @MainActor
 final class SettingsWindowTests: XCTestCase {
+  func testSplitViewAvailabilityAcrossMacOSVersions() {
+    let cases = [
+      (14, 0, 0, false), (15, 7, 0, false), (26, 0, 0, true), (26, 7, 2, true),
+      (27, 0, 0, false), (27, 0, 1, false), (27, 0, 9, false),
+      (27, 1, 0, true), (27, 2, 0, true), (28, 0, 0, true),
+    ]
+    for (major, minor, patch, expected) in cases {
+      let version = OperatingSystemVersion(
+        majorVersion: major, minorVersion: minor, patchVersion: patch)
+      XCTAssertEqual(
+        SettingsRootView.usesSplitView(on: version), expected, "macOS \(major).\(minor).\(patch)")
+    }
+  }
+
   private func settingsContent() throws -> SettingsRootView {
     let appMenu = try XCTUnwrap(NSApp.mainMenu?.item(at: 0)?.submenu)
     let settings = try XCTUnwrap(appMenu.items.firstIndex { $0.keyEquivalent == "," })
