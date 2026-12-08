@@ -552,4 +552,202 @@ final class GestureSessionTests: XCTestCase {
   private func point(_ x: Float, _ y: Float) -> GesturePoint {
     GesturePoint(x: x, y: y)
   }
+
+  func testEventSourceMarkerMarksCopiedForeignEventAsSynthetic() throws {
+    let original = try XCTUnwrap(
+      CGEvent(
+        mouseEventSource: nil,
+        mouseType: .rightMouseDown,
+        mouseCursorPosition: CGPoint(x: 120, y: 140),
+        mouseButton: .right
+      )
+    )
+    original.setIntegerValueField(.eventSourceUserData, value: 0x64)
+    original.setIntegerValueField(.eventSourceUnixProcessID, value: 99_999)
+
+    let copied = try XCTUnwrap(original.copy())
+    EventSourceMarker.markSynthetic(copied)
+
+    XCTAssertTrue(
+      EventSourceMarker.isSynthetic(
+        copied.getIntegerValueField(.eventSourceUserData)
+      )
+    )
+  }
+
+  func testEventTapManagerQueriesOnlyOnRelevantTriggerDownAndRespectsWindowChanges() throws {
+    let normalizer = GestureNormalizer()
+    let lineRight = try normalizer.normalize(
+      (0..<64).map { GesturePoint(x: Float($0) * 4, y: 0) }
+    )
+    let shortcut = KeyboardShortcut(keyCode: 1, modifiers: 1 << 20)
+    let safariMapping = GestureMapping(
+      name: "Safari Right",
+      templates: [lineRight],
+      action: .keyboardShortcut(shortcut),
+      appScope: .only(["com.apple.Safari"])
+    )
+    let snapshot = CompiledMappingSnapshot(mappings: [safariMapping])
+
+    let provider = CountingTestFrontmostAppProvider(bundleID: "com.apple.Safari")
+    let manager = EventTapManager(frontmostAppProvider: provider)
+    manager.configureForTesting(
+      enabled: false,
+      snapshot: snapshot,
+      inputConfiguration: GestureInputConfiguration(
+        triggerButton: .right,
+        triggerDuration: 0
+      )
+    )
+
+    // Disabled state must never query window list or frontmost app.
+    let disabledRightDown = try makeMouseEvent(
+      .rightMouseDown, button: .right, at: CGPoint(x: 50, y: 50))
+    let disabledRightUp = try makeMouseEvent(
+      .rightMouseUp, button: .right, at: CGPoint(x: 50, y: 50))
+    XCTAssertNotNil(manager.handle(type: .rightMouseDown, event: disabledRightDown))
+    XCTAssertNotNil(manager.handle(type: .rightMouseUp, event: disabledRightUp))
+    XCTAssertEqual(provider.pointQueryCount, 0)
+    XCTAssertEqual(provider.nilPointQueryCount, 0)
+
+    // Enable recognition with default .right trigger.
+    manager.configureForTesting(
+      enabled: true,
+      snapshot: snapshot,
+      inputConfiguration: GestureInputConfiguration(
+        triggerButton: .right,
+        triggerDuration: 0
+      )
+    )
+
+    // Ordinary left click/drag/up and mouseMoved must not query at all.
+    let leftDown = try makeMouseEvent(.leftMouseDown, button: .left, at: CGPoint(x: 80, y: 80))
+    let leftDrag = try makeMouseEvent(.leftMouseDragged, button: .left, at: CGPoint(x: 120, y: 80))
+    let leftUp = try makeMouseEvent(.leftMouseUp, button: .left, at: CGPoint(x: 120, y: 80))
+    let move = try makeMouseEvent(.mouseMoved, button: .left, at: CGPoint(x: 140, y: 80))
+    XCTAssertNotNil(manager.handle(type: .leftMouseDown, event: leftDown))
+    XCTAssertNotNil(manager.handle(type: .leftMouseDragged, event: leftDrag))
+    XCTAssertNotNil(manager.handle(type: .leftMouseUp, event: leftUp))
+    XCTAssertNotNil(manager.handle(type: .mouseMoved, event: move))
+    XCTAssertEqual(provider.pointQueryCount, 0)
+    XCTAssertEqual(provider.nilPointQueryCount, 0)
+
+    // Real gesture entry on .right over Safari: exactly 1 point query on down, 0 on drags/up.
+    let gestureDown = try makeMouseEvent(
+      .rightMouseDown, button: .right, at: CGPoint(x: 100, y: 100))
+    XCTAssertNil(manager.handle(type: .rightMouseDown, event: gestureDown))
+    for step in 1...15 {
+      let drag = try makeMouseEvent(
+        .rightMouseDragged,
+        button: .right,
+        at: CGPoint(x: 100 + CGFloat(step * 10), y: 100)
+      )
+      XCTAssertNil(manager.handle(type: .rightMouseDragged, event: drag))
+    }
+    let gestureUp = try makeMouseEvent(.rightMouseUp, button: .right, at: CGPoint(x: 250, y: 100))
+    XCTAssertNil(manager.handle(type: .rightMouseUp, event: gestureUp))
+    XCTAssertEqual(provider.pointQueryCount, 1)
+    XCTAssertEqual(provider.nilPointQueryCount, 0)
+
+    // After window/app changes to Finder, Safari-only mapping must not suppress right click.
+    provider.setBundleID("com.apple.finder")
+    let finderDown = try makeMouseEvent(
+      .rightMouseDown, button: .right, at: CGPoint(x: 100, y: 100))
+    let finderUp = try makeMouseEvent(.rightMouseUp, button: .right, at: CGPoint(x: 100, y: 100))
+    XCTAssertNotNil(manager.handle(type: .rightMouseDown, event: finderDown))
+    XCTAssertNotNil(manager.handle(type: .rightMouseUp, event: finderUp))
+    XCTAssertEqual(provider.pointQueryCount, 2)
+    XCTAssertEqual(provider.nilPointQueryCount, 0)
+  }
+
+  func testEventTapManagerSkipsScrollWheelQueryWithoutScrollMapping() throws {
+    let shortcut = KeyboardShortcut(keyCode: 1, modifiers: 1 << 20)
+    let longPressMapping = GestureMapping(
+      name: "Long Press",
+      templates: [],
+      action: .keyboardShortcut(shortcut),
+      inputVariant: .longPress(minimumDuration: 0.4)
+    )
+    let snapshot = CompiledMappingSnapshot(mappings: [longPressMapping])
+    let provider = CountingTestFrontmostAppProvider(bundleID: "com.apple.Safari")
+    let manager = EventTapManager(frontmostAppProvider: provider)
+    manager.configureForTesting(
+      enabled: true,
+      snapshot: snapshot,
+      inputConfiguration: GestureInputConfiguration(triggerButton: .right)
+    )
+
+    // Hold right button -> enters pendingDirectInteraction (1 query on down).
+    let down = try makeMouseEvent(.rightMouseDown, button: .right, at: CGPoint(x: 100, y: 100))
+    XCTAssertNil(manager.handle(type: .rightMouseDown, event: down))
+    XCTAssertEqual(provider.pointQueryCount, 1)
+
+    // Scroll wheel while holding a long-press-only button must not query window list.
+    let scroll = try XCTUnwrap(
+      CGEvent(
+        scrollWheelEvent2Source: nil,
+        units: .line,
+        wheelCount: 1,
+        wheel1: 3,
+        wheel2: 0,
+        wheel3: 0
+      )
+    )
+    XCTAssertNotNil(manager.handle(type: .scrollWheel, event: scroll))
+    XCTAssertEqual(provider.pointQueryCount, 1)
+    XCTAssertEqual(provider.nilPointQueryCount, 0)
+  }
+
+  private func makeMouseEvent(
+    _ type: CGEventType,
+    button: CGMouseButton,
+    at location: CGPoint
+  ) throws -> CGEvent {
+    try XCTUnwrap(
+      CGEvent(
+        mouseEventSource: nil,
+        mouseType: type,
+        mouseCursorPosition: location,
+        mouseButton: button
+      )
+    )
+  }
+}
+
+private final class CountingTestFrontmostAppProvider:
+  FrontmostAppProviding, @unchecked Sendable
+{
+  private let lock = NSLock()
+  private var bundleID: String?
+  private var _pointQueryCount = 0
+  private var _nilPointQueryCount = 0
+
+  init(bundleID: String?) {
+    self.bundleID = bundleID
+  }
+
+  var pointQueryCount: Int {
+    lock.withLock { _pointQueryCount }
+  }
+
+  var nilPointQueryCount: Int {
+    lock.withLock { _nilPointQueryCount }
+  }
+
+  func setBundleID(_ bundleID: String?) {
+    lock.withLock {
+      self.bundleID = bundleID
+    }
+  }
+
+  func currentBundleID(at screenPoint: CGPoint?) -> String? {
+    lock.withLock {
+      if screenPoint != nil {
+        _pointQueryCount += 1
+      } else {
+        _nilPointQueryCount += 1
+      }
+      return bundleID
+    }
+  }
 }

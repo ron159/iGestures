@@ -24,13 +24,13 @@ public struct SystemFrontmostAppProvider: FrontmostAppProviding {
       let windowInfo = CGWindowListCopyWindowInfo(
         [.optionOnScreenOnly, .excludeDesktopElements],
         kCGNullWindowID
-      ) as? [[String: Any]]
+      )
     else {
       return nil
     }
     return FrontmostWindowResolver.ownerPID(
       at: point,
-      windows: windowInfo.compactMap(ApplicationWindowDescriptor.init)
+      rawWindowList: windowInfo
     )
   }
 }
@@ -103,5 +103,133 @@ enum FrontmostWindowResolver {
         && $0.alpha > 0
         && $0.bounds.contains(point)
     }?.ownerPID
+  }
+
+  static func ownerPID(
+    at point: CGPoint,
+    rawWindowList: CFArray
+  ) -> pid_t? {
+    let boundsKey = Unmanaged.passUnretained(kCGWindowBounds).toOpaque()
+    let layerKey = Unmanaged.passUnretained(kCGWindowLayer).toOpaque()
+    let alphaKey = Unmanaged.passUnretained(kCGWindowAlpha).toOpaque()
+    let ownerPIDKey = Unmanaged.passUnretained(kCGWindowOwnerPID).toOpaque()
+    let count = CFArrayGetCount(rawWindowList)
+    let dictionaryTypeID = CFDictionaryGetTypeID()
+    let numberTypeID = CFNumberGetTypeID()
+
+    for index in 0..<count {
+      guard let rawEntry = CFArrayGetValueAtIndex(rawWindowList, index) else {
+        continue
+      }
+      let entryObject = Unmanaged<CFTypeRef>.fromOpaque(rawEntry).takeUnretainedValue()
+      guard CFGetTypeID(entryObject) == dictionaryTypeID else {
+        continue
+      }
+      let dictionary = unsafeDowncast(entryObject, to: CFDictionary.self)
+
+      guard
+        let layer = intValue(
+          forKey: layerKey,
+          in: dictionary,
+          numberTypeID: numberTypeID
+        ),
+        layer == 0
+      else {
+        continue
+      }
+
+      let alpha =
+        doubleValue(
+          forKey: alphaKey,
+          in: dictionary,
+          numberTypeID: numberTypeID
+        ) ?? 1
+      guard alpha > 0 else {
+        continue
+      }
+
+      guard
+        let rawBounds = CFDictionaryGetValue(dictionary, boundsKey)
+      else {
+        continue
+      }
+      let boundsObject = Unmanaged<CFTypeRef>.fromOpaque(rawBounds).takeUnretainedValue()
+      guard CFGetTypeID(boundsObject) == dictionaryTypeID else {
+        continue
+      }
+      let boundsDictionary = unsafeDowncast(boundsObject, to: CFDictionary.self)
+      guard
+        let bounds = CGRect(dictionaryRepresentation: boundsDictionary),
+        bounds.contains(point)
+      else {
+        continue
+      }
+
+      if let ownerPID = int32Value(
+        forKey: ownerPIDKey,
+        in: dictionary,
+        numberTypeID: numberTypeID
+      ) {
+        return ownerPID
+      }
+    }
+    return nil
+  }
+
+  private static func intValue(
+    forKey key: UnsafeRawPointer,
+    in dictionary: CFDictionary,
+    numberTypeID: CFTypeID
+  ) -> Int? {
+    guard let rawValue = CFDictionaryGetValue(dictionary, key) else {
+      return nil
+    }
+    let object = Unmanaged<CFTypeRef>.fromOpaque(rawValue).takeUnretainedValue()
+    guard CFGetTypeID(object) == numberTypeID else {
+      return nil
+    }
+    var value = 0
+    guard CFNumberGetValue(unsafeDowncast(object, to: CFNumber.self), .intType, &value) else {
+      return nil
+    }
+    return value
+  }
+
+  private static func int32Value(
+    forKey key: UnsafeRawPointer,
+    in dictionary: CFDictionary,
+    numberTypeID: CFTypeID
+  ) -> pid_t? {
+    guard let rawValue = CFDictionaryGetValue(dictionary, key) else {
+      return nil
+    }
+    let object = Unmanaged<CFTypeRef>.fromOpaque(rawValue).takeUnretainedValue()
+    guard CFGetTypeID(object) == numberTypeID else {
+      return nil
+    }
+    var value: Int32 = 0
+    guard CFNumberGetValue(unsafeDowncast(object, to: CFNumber.self), .sInt32Type, &value) else {
+      return nil
+    }
+    return value
+  }
+
+  private static func doubleValue(
+    forKey key: UnsafeRawPointer,
+    in dictionary: CFDictionary,
+    numberTypeID: CFTypeID
+  ) -> Double? {
+    guard let rawValue = CFDictionaryGetValue(dictionary, key) else {
+      return nil
+    }
+    let object = Unmanaged<CFTypeRef>.fromOpaque(rawValue).takeUnretainedValue()
+    guard CFGetTypeID(object) == numberTypeID else {
+      return nil
+    }
+    var value = 0.0
+    guard CFNumberGetValue(unsafeDowncast(object, to: CFNumber.self), .doubleType, &value) else {
+      return nil
+    }
+    return value
   }
 }

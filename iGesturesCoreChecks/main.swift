@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import iGestures
 
@@ -23,6 +24,7 @@ private final class CoreChecks {
     try checkGestureLibraryAndTraining()
     checkShortcutRecording()
     checkSystemShortcutConflicts()
+    checkSyntheticEventMarking()
 
     guard failures.isEmpty else {
       fatalError(
@@ -841,6 +843,34 @@ private final class CoreChecks {
         )
       ) == nil,
       "an ordinary shortcut was reported as reserved"
+    )
+  }
+
+  private func checkSyntheticEventMarking() {
+    guard
+      let original = CGEvent(
+        mouseEventSource: nil,
+        mouseType: .rightMouseDown,
+        mouseCursorPosition: CGPoint(x: 64, y: 64),
+        mouseButton: .right
+      ),
+      let copied = original.copy()
+    else {
+      check(false, "could not construct mouse event for synthetic marker check")
+      return
+    }
+    copied.setIntegerValueField(.eventSourceUserData, value: 0x64)
+    copied.setIntegerValueField(.eventSourceUnixProcessID, value: 99_999)
+    guard let secondCopy = copied.copy() else {
+      check(false, "could not copy pre-tagged mouse event")
+      return
+    }
+    EventSourceMarker.markSynthetic(secondCopy)
+    check(
+      EventSourceMarker.isSynthetic(
+        secondCopy.getIntegerValueField(.eventSourceUserData)
+      ),
+      "synthetic event marker was not preserved on a copied foreign event"
     )
   }
 
