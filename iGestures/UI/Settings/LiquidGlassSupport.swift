@@ -58,50 +58,89 @@ private struct AdaptiveWindowFocusOpacityModifier: ViewModifier {
   }
 }
 
+private struct NumericIndicator<Value: Equatable>: ViewModifier {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.appearsActive) private var appearsActive
+  let value: Value
+
+  func body(content: Content) -> some View {
+    content
+      .monospacedDigit()
+      .contentTransition(reduceMotion ? .opacity : .numericText())
+      .animation(appearsActive ? .snappy(duration: 0.22) : nil, value: value)
+  }
+}
+
+private struct PermissionSymbol: ViewModifier {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.appearsActive) private var appearsActive
+  let granted: Bool
+
+  func body(content: Content) -> some View {
+    content
+      .contentTransition(reduceMotion ? .opacity : .symbolEffect(.replace))
+      .animation(appearsActive ? .easeOut(duration: 0.18) : nil, value: granted)
+      .accessibilityHidden(true)
+  }
+}
+
+private struct GlassSurface<S: Shape>: ViewModifier {
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  let shape: S
+  let tint: Color?
+  let interactive: Bool
+
+  func body(content: Content) -> some View {
+    if #available(macOS 26.0, *), !reduceTransparency {
+      content.glassEffect(resolvedGlass(tint: tint, interactive: interactive), in: shape)
+    } else {
+      content
+        .background(Color(nsColor: .controlBackgroundColor), in: shape)
+        .overlay { shape.stroke(Color.primary.opacity(0.1), lineWidth: 1) }
+    }
+  }
+
+  @available(macOS 26.0, *)
+  private func resolvedGlass(tint: Color?, interactive: Bool) -> Glass {
+    var glass = Glass.regular
+    if let tint {
+      glass = glass.tint(tint)
+    }
+    if interactive {
+      glass = glass.interactive(true)
+    }
+    return glass
+  }
+}
+
 extension View {
-  @ViewBuilder
+  func numericIndicator<Value: Equatable>(_ value: Value) -> some View {
+    modifier(NumericIndicator(value: value))
+  }
+
+  func permissionSymbol(granted: Bool) -> some View {
+    modifier(PermissionSymbol(granted: granted))
+  }
+
   func adaptiveGlassCard(
     cornerRadius: CGFloat = 14,
     tint: Color? = nil,
     interactive: Bool = false
   ) -> some View {
-    if #available(macOS 26.0, *) {
-      self.glassEffect(
-        resolvedGlass(tint: tint, interactive: interactive),
-        in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    let radius = LiquidGlassStyle.isAvailable ? cornerRadius : min(cornerRadius, 10)
+    return modifier(
+      GlassSurface(
+        shape: RoundedRectangle(cornerRadius: radius, style: .continuous),
+        tint: tint, interactive: interactive
       )
-    } else {
-      let fallbackRadius = min(cornerRadius, 10)
-      self
-        .background(
-          Color(nsColor: .controlBackgroundColor),
-          in: RoundedRectangle(cornerRadius: fallbackRadius, style: .continuous)
-        )
-        .overlay {
-          RoundedRectangle(cornerRadius: fallbackRadius, style: .continuous)
-            .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-        }
-    }
+    )
   }
 
-  @ViewBuilder
   func adaptiveGlassCapsule(
     tint: Color? = nil,
     interactive: Bool = false
   ) -> some View {
-    if #available(macOS 26.0, *) {
-      self.glassEffect(
-        resolvedGlass(tint: tint, interactive: interactive),
-        in: Capsule()
-      )
-    } else {
-      self
-        .background(.regularMaterial, in: Capsule())
-        .overlay {
-          Capsule()
-            .stroke(Color.primary.opacity(0.1), lineWidth: 1)
-        }
-    }
+    modifier(GlassSurface(shape: Capsule(), tint: tint, interactive: interactive))
   }
 
   @ViewBuilder
@@ -123,18 +162,6 @@ extension View {
 
   func adaptiveWindowFocusOpacity(inactive: Double = 0.72) -> some View {
     modifier(AdaptiveWindowFocusOpacityModifier(inactiveOpacity: inactive))
-  }
-
-  @available(macOS 26.0, *)
-  private func resolvedGlass(tint: Color?, interactive: Bool) -> Glass {
-    var glass = Glass.regular
-    if let tint {
-      glass = glass.tint(tint)
-    }
-    if interactive {
-      glass = glass.interactive(true)
-    }
-    return glass
   }
 }
 
@@ -185,8 +212,11 @@ enum LuminousTrailGeometry {
     return result
   }
 
-  static func buildRibbon(from rawPoints: [CGPoint], maxRadius: CGFloat) -> RibbonPaths {
-    let points = smoothedPoints(rawPoints)
+  static func buildRibbon(
+    from rawPoints: [CGPoint], maxRadius: CGFloat, velocities: [CGFloat]? = nil
+  ) -> RibbonPaths {
+    let samples = smoothedSamples(rawPoints, velocities: velocities)
+    let points = samples.map(\.point)
     let glowPath = CGMutablePath()
     let bodyPath = CGMutablePath()
     let corePath = CGMutablePath()
@@ -225,48 +255,26 @@ enum LuminousTrailGeometry {
       )
     }
 
-    func bodyRadius(at t: CGFloat) -> CGFloat {
-      let progress = sin(t * (.pi / 2))
-      return max(1.4, maxRadius * (0.78 + 0.22 * progress))
-    }
-
-    func coreRadius(at t: CGFloat) -> CGFloat {
-      max(0.7, bodyRadius(at: t) * 0.45)
-    }
-
-    func glowRadius(at t: CGFloat) -> CGFloat {
-      max(2.2, bodyRadius(at: t) * 1.55)
+    func bodyRadius(at index: Int) -> CGFloat {
+      let progress = sin(cumDist[index] / totalLength * (.pi / 2))
+      return max(1.4, maxRadius * (0.78 + 0.22 * progress) * samples[index].widthScale)
     }
 
     var start = 0
     while start < points.count - 1 {
       let end = endOfStraightRun(in: points, from: start)
-      let t0 = cumDist[start] / totalLength
-      let t1 = cumDist[end] / totalLength
+      let r0 = bodyRadius(at: start)
+      let r1 = bodyRadius(at: end)
       let p0 = points[start]
       let p1 = points[end]
       start = end
 
       addCCWCapsule(
-        to: glowPath,
-        from: p0,
-        r0: glowRadius(at: t0),
-        to: p1,
-        r1: glowRadius(at: t1)
+        to: glowPath, from: p0, r0: max(2.2, r0 * 1.55), to: p1, r1: max(2.2, r1 * 1.55)
       )
+      addCCWCapsule(to: bodyPath, from: p0, r0: r0, to: p1, r1: r1)
       addCCWCapsule(
-        to: bodyPath,
-        from: p0,
-        r0: bodyRadius(at: t0),
-        to: p1,
-        r1: bodyRadius(at: t1)
-      )
-      addCCWCapsule(
-        to: corePath,
-        from: p0,
-        r0: coreRadius(at: t0),
-        to: p1,
-        r1: coreRadius(at: t1)
+        to: corePath, from: p0, r0: max(0.7, r0 * 0.45), to: p1, r1: max(0.7, r1 * 0.45)
       )
     }
 
@@ -303,56 +311,71 @@ enum LuminousTrailGeometry {
     return end
   }
 
-  private static func smoothedPoints(_ rawPoints: [CGPoint]) -> [CGPoint] {
-    guard rawPoints.count > 2 else { return rawPoints }
+  // The release mask follows exactly the same anchors as the filled ribbon.
+  static func centerline(from rawPoints: [CGPoint]) -> CGPath {
+    let points = smoothedSamples(rawPoints, velocities: nil).map(\.point)
+    let path = CGMutablePath()
+    guard let first = points.first else { return path }
+    path.move(to: first)
+    var start = 0
+    while start < points.count - 1 {
+      start = endOfStraightRun(in: points, from: start)
+      path.addLine(to: points[start])
+    }
+    return path
+  }
 
-    var spaced: [CGPoint] = []
+  private struct Sample {
+    let point: CGPoint
+    let widthScale: CGFloat
+
+    func interpolated(to other: Sample, fraction: CGFloat) -> Sample {
+      let remainder = 1 - fraction
+      return Sample(
+        point: CGPoint(
+          x: remainder * point.x + fraction * other.point.x,
+          y: remainder * point.y + fraction * other.point.y
+        ),
+        widthScale: remainder * widthScale + fraction * other.widthScale
+      )
+    }
+  }
+
+  private static func smoothedSamples(
+    _ rawPoints: [CGPoint], velocities: [CGFloat]?
+  ) -> [Sample] {
+    var spaced: [Sample] = []
     spaced.reserveCapacity(rawPoints.count)
-    if let first = rawPoints.first {
-      spaced.append(first)
-    }
-    let minStepSq: CGFloat = 1.44
-    for i in 1..<(rawPoints.count - 1) {
-      let pt = rawPoints[i]
-      if let last = spaced.last {
-        let dx = pt.x - last.x
-        let dy = pt.y - last.y
-        if dx * dx + dy * dy >= minStepSq {
-          spaced.append(pt)
-        }
+    // Dampen only width, never position. Future samples cannot shift a previous turn.
+    var scale: CGFloat = 1
+    for (index, point) in rawPoints.enumerated() {
+      if let velocities, velocities.count == rawPoints.count {
+        let speed = velocities[index]
+        let target = speed.isFinite ? 1.06 - 0.22 * min(1, max(0, speed) / 1_400) : 1
+        scale = index == 0 ? target : scale + 0.28 * (target - scale)
       }
-    }
-    if let last = rawPoints.last {
-      spaced.append(last)
+      if index < rawPoints.count - 1, let last = spaced.last {
+        let dx = point.x - last.point.x
+        let dy = point.y - last.point.y
+        if dx * dx + dy * dy < 1.44 { continue }
+      }
+      spaced.append(Sample(point: point, widthScale: scale))
     }
 
     guard spaced.count >= 3 else { return spaced }
-
-    var smoothed: [CGPoint] = []
+    var smoothed: [Sample] = [spaced[0]]
     smoothed.reserveCapacity(spaced.count)
-    smoothed.append(spaced[0])
-    for i in 0..<(spaced.count - 1) {
-      let p0 = spaced[i]
-      let p1 = spaced[i + 1]
-      let segLen = hypot(p1.x - p0.x, p1.y - p0.y)
-      if segLen > 3.0 {
-        smoothed.append(
-          CGPoint(
-            x: 0.75 * p0.x + 0.25 * p1.x,
-            y: 0.75 * p0.y + 0.25 * p1.y
-          )
-        )
-        smoothed.append(
-          CGPoint(
-            x: 0.25 * p0.x + 0.75 * p1.x,
-            y: 0.25 * p0.y + 0.75 * p1.y
-          )
-        )
+    for i in 1..<spaced.count {
+      let p0 = spaced[i - 1]
+      let p1 = spaced[i]
+      if hypot(p1.point.x - p0.point.x, p1.point.y - p0.point.y) > 3 {
+        smoothed.append(p0.interpolated(to: p1, fraction: 0.25))
+        smoothed.append(p0.interpolated(to: p1, fraction: 0.75))
       } else {
         smoothed.append(p1)
       }
     }
-    if let last = spaced.last, smoothed.last != last {
+    if let last = spaced.last, smoothed.last?.point != last.point {
       smoothed.append(last)
     }
     return smoothed
@@ -439,6 +462,7 @@ enum LuminousCanvasTrail {
     glowBlurRadius: CGFloat = 5.5,
     showsMarkers: Bool = false,
     markerSize: CGFloat = 10,
+    endMarkerScale: CGFloat = 1,
     showsLiveHead: Bool = true
   ) {
     guard let first = points.first else { return }
@@ -485,6 +509,7 @@ enum LuminousCanvasTrail {
     }
 
     if showsMarkers {
+      let endSize = markerSize * endMarkerScale
       let startMarker = Path(
         ellipseIn: CGRect(
           x: first.x - markerSize / 2,
@@ -499,10 +524,10 @@ enum LuminousCanvasTrail {
         if let last = points.last {
           let endGlow = Path(
             ellipseIn: CGRect(
-              x: last.x - markerSize / 2,
-              y: last.y - markerSize / 2,
-              width: markerSize,
-              height: markerSize
+              x: last.x - endSize / 2,
+              y: last.y - endSize / 2,
+              width: endSize,
+              height: endSize
             )
           )
           markerGlow.fill(endGlow, with: .color(color.opacity(0.55)))
@@ -514,10 +539,10 @@ enum LuminousCanvasTrail {
       if let last = points.last {
         let endMarker = Path(
           ellipseIn: CGRect(
-            x: last.x - markerSize / 2,
-            y: last.y - markerSize / 2,
-            width: markerSize,
-            height: markerSize
+            x: last.x - endSize / 2,
+            y: last.y - endSize / 2,
+            width: endSize,
+            height: endSize
           )
         )
         context.fill(endMarker, with: .color(color))

@@ -193,7 +193,9 @@ struct GestureHelpView: View {
             HStack(alignment: .firstTextBaseline) {
               Text(record.summary).font(.headline)
               Spacer()
-              Text(record.timestamp, style: .time).foregroundStyle(.secondary)
+              Text(record.timestamp, style: .time)
+                .numericIndicator(record.timestamp)
+                .foregroundStyle(.secondary)
             }
             if let detail = record.detail {
               Text(detail.guidance).font(.callout)

@@ -8,6 +8,9 @@ struct GestureRecorderSheet: View {
   }
 
   @Environment(\.dismiss) private var dismiss
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.appearsActive) private var appearsActive
+  @State private var rejectionGeneration = 0
 
   @ObservedObject var model: AppModel
   @State private var name: String
@@ -163,17 +166,11 @@ struct GestureRecorderSheet: View {
           .font(.title2)
           .fontWeight(.semibold)
           Spacer()
-          if LiquidGlassStyle.isAvailable {
-            phaseLabel
-              .font(.subheadline.weight(.medium))
-              .foregroundStyle(.secondary)
-              .padding(.horizontal, 10)
-              .padding(.vertical, 4)
-              .adaptiveGlassCapsule()
-          } else {
-            phaseLabel
-              .foregroundStyle(.secondary)
-          }
+          phaseLabel
+            .font(.subheadline.weight(.medium))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .adaptiveGlassCapsule()
         }
 
         if !originalGesture.isEmpty {
@@ -193,6 +190,7 @@ struct GestureRecorderSheet: View {
         .frame(height: 300)
 
         Text(feedback)
+          .numericIndicator(training.phase)
           .foregroundStyle(feedbackColor)
           .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -220,7 +218,7 @@ struct GestureRecorderSheet: View {
 
         VStack(alignment: .leading, spacing: 0) {
           Button {
-            withAnimation(.easeInOut(duration: 0.12)) {
+            withAnimation(reduceMotion || !appearsActive ? nil : .easeInOut(duration: 0.12)) {
               isAdvancedOptionsExpanded.toggle()
             }
           } label: {
@@ -446,29 +444,68 @@ struct GestureRecorderSheet: View {
     }
   }
 
-  @ViewBuilder
   private var phaseLabel: some View {
+    let completed: Int
+    let label: String
     switch training.phase {
-    case .collecting(let sampleCount):
-      Text(
-        String(
-          format: String(localized: "Sample %d of 3"),
-          sampleCount + 1
-        )
-      )
-    case .testing(let successCount):
-      Text(
-        String(
-          format: String(localized: "Test %d of 2"),
-          successCount + 1
-        )
-      )
+    case .collecting(let count):
+      completed = count
+      label = String(format: String(localized: "Sample %d of 3"), count + 1)
+    case .testing(let count):
+      completed = count + 3
+      label = String(format: String(localized: "Test %d of 2"), count + 1)
     case .readyToSave:
-      Label(
-        String(localized: "Ready"),
-        systemImage: "checkmark.circle.fill"
+      completed = 5
+      label = String(localized: "Ready")
+    }
+
+    return HStack(spacing: 0) {
+      if training.phase == .readyToSave {
+        Label(label, systemImage: "checkmark.circle.fill")
+          .foregroundStyle(.green)
+          .transition(reduceMotion ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
+      } else {
+        ForEach(0..<5, id: \.self) { index in
+          if index == 3 {
+            Divider().frame(height: 12).padding(.horizontal, 7)
+          } else if index > 0 {
+            Rectangle()
+              .fill(index <= completed ? Color.accentColor : Color.secondary.opacity(0.35))
+              .frame(width: 10, height: 1)
+          }
+          trainingNode(index, completed: completed)
+        }
+      }
+    }
+    .frame(height: 16)
+    .animation(appearsActive && !reduceMotion ? .snappy(duration: 0.24) : nil, value: completed)
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(label)
+  }
+
+  @ViewBuilder
+  private func trainingNode(_ index: Int, completed: Int) -> some View {
+    let active = index == completed
+    let node = Circle()
+      .fill(index < completed ? Color.accentColor : .clear)
+      .strokeBorder(
+        index <= completed ? Color.accentColor : Color.secondary.opacity(0.5),
+        lineWidth: active ? 2 : 1
       )
-      .foregroundStyle(.green)
+      .frame(width: 9, height: 9)
+    if active && appearsActive {
+      let reduceMotion = self.reduceMotion
+      node.keyframeAnimator(initialValue: CGFloat.zero, trigger: rejectionGeneration) {
+        content, t in
+        content
+          .overlay(Circle().fill(Color.orange.opacity(t > 0 ? 1 - t * t : 0)))
+          .offset(x: reduceMotion ? 0 : 3 * sin(t * 4 * .pi))
+      } keyframes: { _ in
+        LinearKeyframe(1, duration: 0.30)
+        MoveKeyframe(0)
+      }
+    } else {
+      node
     }
   }
 
@@ -579,6 +616,12 @@ struct GestureRecorderSheet: View {
     case .readyToSave:
       return
     }
+    switch result {
+    case .sampleRejected, .testRejected:
+      rejectionGeneration += 1
+    default:
+      break
+    }
     feedback = feedbackText(for: result)
   }
 
@@ -634,12 +677,38 @@ struct GestureRecorderSheet: View {
   }
 }
 
+enum PrecisionDotGrid {
+  static func draw(in context: inout GraphicsContext, size: CGSize, cursor: GesturePoint?) {
+    var grid = Path()
+    for x in stride(from: 24.0, to: size.width - 16, by: 24) {
+      for y in stride(from: 24.0, to: size.height - 16, by: 24) {
+        if let cursor {
+          let dx = x - CGFloat(cursor.x)
+          let dy = y - CGFloat(cursor.y)
+          let proximity = 1 - (dx * dx + dy * dy) / (70 * 70)
+          if proximity > 0 {
+            let radius = 0.75 + 0.55 * proximity
+            let dot = CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius)
+            context.fill(
+              Path(ellipseIn: dot), with: .color(.primary.opacity(0.07 + 0.10 * proximity)))
+            continue
+          }
+        }
+        grid.addEllipse(in: CGRect(x: x - 0.75, y: y - 0.75, width: 1.5, height: 1.5))
+      }
+    }
+    context.fill(grid, with: .color(.primary.opacity(0.07)))
+  }
+}
+
 struct GestureDrawingPad: View {
   @Binding var points: [GesturePoint]
   let guidePoints: [GesturePoint]
   let onComplete: ([GesturePoint]) -> Void
 
   @State private var isDrawing = false
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.appearsActive) private var appearsActive
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
   var body: some View {
@@ -648,22 +717,16 @@ struct GestureDrawingPad: View {
       let isGlass = LiquidGlassStyle.isAvailable
       let bounds = Path(
         roundedRect: CGRect(origin: .zero, size: size),
-        cornerRadius: isGlass ? 16 : 10
+        cornerRadius: isGlass ? 16 : 10, style: .continuous
       )
       context.fill(
         bounds,
         with: .color(isGlass ? .primary.opacity(0.035) : .black.opacity(0.04))
       )
-      if isGlass {
-        for x in stride(from: 24.0, to: size.width - 16.0, by: 24.0) {
-          for y in stride(from: 24.0, to: size.height - 16.0, by: 24.0) {
-            let dot = Path(
-              ellipseIn: CGRect(x: x - 0.75, y: y - 0.75, width: 1.5, height: 1.5)
-            )
-            context.fill(dot, with: .color(.primary.opacity(0.07)))
-          }
-        }
-      }
+      PrecisionDotGrid.draw(
+        in: &context, size: size,
+        cursor: isDrawing && appearsActive && !reduceMotion ? points.last : nil
+      )
       context.stroke(
         bounds,
         with: .color(
@@ -780,6 +843,8 @@ struct GestureDrawingPad: View {
           onComplete(points)
         }
     )
+    .onChange(of: appearsActive) { if !appearsActive { isDrawing = false } }
+    .onDisappear { isDrawing = false }
   }
 
   private func scaledGuidePoints(in size: CGSize) -> [CGPoint] {

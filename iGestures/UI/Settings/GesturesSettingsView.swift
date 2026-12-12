@@ -284,6 +284,8 @@ struct GesturesSettingsView: View {
   @State private var columnVisibility: NavigationSplitViewVisibility = .all
   @State private var isInspectorPresented = true
   @State private var hoveredSidebarRowID: String?
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.appearsActive) private var appearsActive
 
   var body: some View {
     Group {
@@ -527,7 +529,7 @@ struct GesturesSettingsView: View {
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding(.horizontal, 16)
           .padding(.vertical, 10)
-          .adaptiveGlassCard(cornerRadius: 12, tint: .red)
+          .adaptiveGlassCard(cornerRadius: 12, tint: .red.opacity(0.10))
           .padding(.horizontal, 12)
           .padding(.bottom, 10)
       }
@@ -604,7 +606,6 @@ struct GesturesSettingsView: View {
       ) {
         selectedMappingIDs.remove(mapping.id)
       }
-      .id(mapping.id)
     } else {
       ContentUnavailableView {
         Label(
@@ -689,7 +690,6 @@ struct GesturesSettingsView: View {
         count: mappingCount(for: .global),
         addLabel: String(localized: "Add Gesture"),
         rowID: "global",
-        isSelected: selectedDestination == .gestures(.global),
         hoverAware: hoverAware
       ) {
         presentRecorder(for: .global)
@@ -720,7 +720,6 @@ struct GesturesSettingsView: View {
             count: mappingCount(for: .group(group.id)),
             addLabel: String(localized: "Add Gesture"),
             rowID: "group-\(group.id.uuidString)",
-            isSelected: selectedDestination == groupDestination,
             hoverAware: hoverAware
           ) {
             presentRecorder(for: .group(group.id))
@@ -956,6 +955,7 @@ struct GesturesSettingsView: View {
         .textFieldStyle(.roundedBorder)
 
         Text("\(displayedMappings.count)")
+          .numericIndicator(displayedMappings.count)
           .foregroundStyle(.secondary)
       }
       .padding(.horizontal, 16)
@@ -1039,7 +1039,6 @@ struct GesturesSettingsView: View {
         ) {
           selectedMappingIDs.remove(mapping.id)
         }
-        .id(mapping.id)
         .background(SubtleScrollIndicatorConfigurator())
       }
     } else {
@@ -1256,7 +1255,6 @@ struct GesturesSettingsView: View {
     count: Int,
     addLabel: String,
     rowID: String,
-    isSelected: Bool,
     hoverAware: Bool,
     addAction: @escaping () -> Void
   ) -> some View {
@@ -1268,7 +1266,8 @@ struct GesturesSettingsView: View {
       sidebarTrailingControls(
         count: count,
         addLabel: addLabel,
-        isAddVisible: !hoverAware || isSelected || hoveredSidebarRowID == rowID,
+        hoverAware: hoverAware,
+        isAddVisible: hoveredSidebarRowID == rowID,
         addAction: addAction
       )
     }
@@ -1289,7 +1288,6 @@ struct GesturesSettingsView: View {
     count: Int,
     addLabel: String,
     rowID: String,
-    isSelected: Bool,
     hoverAware: Bool,
     addAction: @escaping () -> Void
   ) -> some View {
@@ -1302,7 +1300,8 @@ struct GesturesSettingsView: View {
       sidebarTrailingControls(
         count: count,
         addLabel: addLabel,
-        isAddVisible: !hoverAware || isSelected || hoveredSidebarRowID == rowID,
+        hoverAware: hoverAware,
+        isAddVisible: hoveredSidebarRowID == rowID,
         addAction: addAction
       )
     }
@@ -1329,7 +1328,7 @@ struct GesturesSettingsView: View {
   ) -> some View {
     HStack(spacing: 4) {
       Button {
-        withAnimation(.easeInOut(duration: 0.12)) {
+        withAnimation(reduceMotion || !appearsActive ? nil : .easeInOut(duration: 0.12)) {
           isExpanded.wrappedValue.toggle()
         }
       } label: {
@@ -1356,7 +1355,8 @@ struct GesturesSettingsView: View {
       sidebarTrailingControls(
         count: count,
         addLabel: addLabel,
-        isAddVisible: !hoverAware || hoveredSidebarRowID == rowID,
+        hoverAware: hoverAware,
+        isAddVisible: hoveredSidebarRowID == rowID,
         addAction: addAction
       )
     }
@@ -1371,31 +1371,52 @@ struct GesturesSettingsView: View {
     }
   }
 
+  @ViewBuilder
   private func sidebarTrailingControls(
     count: Int,
     addLabel: String,
+    hoverAware: Bool,
     isAddVisible: Bool,
     addAction: @escaping () -> Void
   ) -> some View {
-    HStack(spacing: 4) {
-      Text(count > 0 ? "\(count)" : "")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .monospacedDigit()
-        .frame(width: 24, alignment: .trailing)
+    let number = Text(count > 0 ? "\(count)" : "")
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .numericIndicator(count)
+      .lineLimit(1)
+      .minimumScaleFactor(0.7)
+    let plus = Image(systemName: "plus")
+      .font(.system(size: 11, weight: .semibold))
+      .frame(width: 18, height: 18)
+      .foregroundStyle(.primary)
 
+    if hoverAware {
+      let showPlus = isAddVisible && appearsActive
       Button(action: addAction) {
-        Image(systemName: "plus")
-          .font(.system(size: 11, weight: .semibold))
-          .frame(width: 18, height: 18)
-          .foregroundStyle(.primary)
-          .contentShape(Rectangle())
+        ZStack {
+          number
+            .opacity(showPlus ? 0 : 1)
+            .scaleEffect(showPlus && !reduceMotion ? 0.85 : 1)
+          plus
+            .opacity(showPlus ? 1 : 0)
+            .scaleEffect(showPlus || reduceMotion ? 1 : 0.85)
+        }
+        .frame(width: 24, height: 20)
+        .contentShape(Rectangle())
+        .animation(appearsActive ? .easeOut(duration: 0.14) : nil, value: showPlus)
       }
       .buttonStyle(.borderless)
-      .opacity(isAddVisible ? 1 : 0)
-      .animation(.easeInOut(duration: 0.12), value: isAddVisible)
       .help(addLabel)
       .accessibilityLabel(addLabel)
+      .accessibilityValue(String(count))
+    } else {
+      HStack(spacing: 4) {
+        number.frame(width: 24, alignment: .trailing)
+        Button(action: addAction) { plus }
+          .buttonStyle(.borderless)
+          .help(addLabel)
+          .accessibilityLabel(addLabel)
+      }
     }
   }
 
@@ -1435,6 +1456,7 @@ struct GesturesSettingsView: View {
         sidebarPermissionOverview,
         systemImage: "exclamationmark.shield.fill"
       )
+      .numericIndicator(sidebarMissingPermissionCount)
       .font(.callout.weight(.semibold))
 
       Text(
@@ -1510,9 +1532,8 @@ struct GesturesSettingsView: View {
       sidebarTrailingControls(
         count: count,
         addLabel: String(localized: "Add Gesture"),
-        isAddVisible: !hoverAware
-          || selectedDestination == destination
-          || hoveredSidebarRowID == rowID
+        hoverAware: hoverAware,
+        isAddVisible: hoveredSidebarRowID == rowID
       ) {
         presentRecorder(for: .application(bundleIdentifier))
       }
@@ -1807,16 +1828,29 @@ struct GesturesSettingsView: View {
 }
 
 private struct GestureLibraryRow: View {
+  @Environment(\.accessibilityReduceMotion) private var reducesMotion
+  @Environment(\.appearsActive) private var appearsActive
+  @State private var hovering = false
+  @State private var replay = false
   let model: AppModel
   let mapping: GestureMapping
 
   var body: some View {
+    let canReplay = hovering && mapping.isEnabled && appearsActive && !reducesMotion
     HStack(spacing: 12) {
-      GestureTemplatePreview(
-        template: mapping.templates.first ?? .emptyPreview
-      )
+      Group {
+        let template = mapping.templates.first ?? .emptyPreview
+        if replay && canReplay {
+          AnimatedGestureTemplatePreview(template: template)
+        } else {
+          GestureTemplatePreview(template: template)
+        }
+      }
       .frame(width: 76, height: 54)
       .accessibilityHidden(true)
+      .allowsHitTesting(false)
+      .opacity(mapping.isEnabled ? 1 : 0.48)
+      .animation(appearsActive ? .easeInOut(duration: 0.18) : nil, value: mapping.isEnabled)
 
       VStack(alignment: .leading, spacing: 5) {
         Text(mapping.name)
@@ -1830,6 +1864,8 @@ private struct GestureLibraryRow: View {
         .foregroundStyle(.secondary)
         .lineLimit(1)
       }
+      .opacity(mapping.isEnabled ? 1 : 0.48)
+      .animation(appearsActive ? .easeInOut(duration: 0.18) : nil, value: mapping.isEnabled)
 
       Spacer()
 
@@ -1864,6 +1900,24 @@ private struct GestureLibraryRow: View {
     .padding(.leading, 8)
     .padding(.trailing, 4)
     .padding(.vertical, 5)
+    .onHover { inside in
+      hovering = inside && appearsActive && mapping.isEnabled && !reducesMotion
+      if !inside { replay = false }
+    }
+    .task(id: canReplay) {
+      guard canReplay else {
+        hovering = false
+        replay = false
+        return
+      }
+      try? await Task.sleep(for: .milliseconds(260))
+      guard !Task.isCancelled else { return }
+      replay = true
+    }
+    .onDisappear {
+      hovering = false
+      replay = false
+    }
   }
 
   private var shortcutConflict: SystemShortcutConflict? {
@@ -1893,7 +1947,9 @@ private struct GestureMappingInspector: View {
   let onDelete: () -> Void
 
   @State private var name: String
+  @State private var draftMappingID: UUID
   @FocusState private var isNameFocused: Bool
+  @Environment(\.appearsActive) private var appearsActive
   @State private var isEditingAction = false
   @State private var secondaryActionEditorItem: SecondaryActionEditorItem?
   @State private var scopeEditorPresentation: ScopeEditorPresentation?
@@ -1918,6 +1974,7 @@ private struct GestureMappingInspector: View {
     self.applicationName = applicationName
     self.onDelete = onDelete
     _name = State(initialValue: mapping.name)
+    _draftMappingID = State(initialValue: mapping.id)
   }
 
   var body: some View {
@@ -1928,11 +1985,12 @@ private struct GestureMappingInspector: View {
         legacyInspectorBody
       }
     }
-    .onChange(of: mapping.name) {
-      name = mapping.name
-    }
     .onChange(of: mapping.id) {
+      commitName()
       synchronizeDraftsWithMapping()
+    }
+    .onChange(of: mapping.name) {
+      if draftMappingID == mapping.id && !isNameFocused { name = mapping.name }
     }
     .onDisappear {
       commitName()
@@ -1997,6 +2055,7 @@ private struct GestureMappingInspector: View {
   }
 
   private func synchronizeDraftsWithMapping() {
+    draftMappingID = mapping.id
     name = mapping.name
     isNameFocused = false
     isEditingAction = false
@@ -2281,6 +2340,8 @@ private struct GestureMappingInspector: View {
 
   private var mappingNameField: some View {
     TextField(String(localized: "Gesture Name"), text: $name)
+      .contentTransition(.opacity)
+      .animation(appearsActive ? .easeOut(duration: 0.18) : nil, value: draftMappingID)
       .focused($isNameFocused)
       .onSubmit(commitName)
       .onChange(of: isNameFocused) {
@@ -2795,16 +2856,18 @@ private struct GestureMappingInspector: View {
   }
 
   private func commitName() {
+    // Selection and focus can change in either order. The draft owns its original ID.
+    guard let owner = model.mappings.first(where: { $0.id == draftMappingID }) else { return }
     let trimmedName = name.trimmingCharacters(
       in: .whitespacesAndNewlines
     )
     guard !trimmedName.isEmpty else {
-      name = mapping.name
+      name = owner.name
       return
     }
     name = trimmedName
-    guard trimmedName != mapping.name else { return }
-    model.renameMapping(id: mapping.id, name: trimmedName)
+    guard trimmedName != owner.name else { return }
+    model.renameMapping(id: owner.id, name: trimmedName)
   }
 }
 
@@ -3161,6 +3224,9 @@ private struct GesturePresetLibraryView: View {
 }
 
 struct GestureTemplatePreview: View {
+  @Environment(\.accessibilityReduceMotion) private var reducesMotion
+  @Environment(\.appearsActive) private var appearsActive
+  @State private var replayCounter = 0
   let template: GestureTemplate
   let animatesDrawing: Bool
 
@@ -3174,8 +3240,11 @@ struct GestureTemplatePreview: View {
 
   @ViewBuilder
   var body: some View {
-    if animatesDrawing {
+    if animatesDrawing && appearsActive && !reducesMotion {
       AnimatedGestureTemplatePreview(template: template)
+        .id(replayCounter)
+        .contentShape(Rectangle())
+        .onTapGesture { replayCounter &+= 1 }
     } else {
       GestureTemplatePreviewCanvas(
         template: template,
@@ -3186,37 +3255,31 @@ struct GestureTemplatePreview: View {
 }
 
 private struct AnimatedGestureTemplatePreview: View {
-  @Environment(\.accessibilityReduceMotion) private var reducesMotion
-
   let template: GestureTemplate
-
   @State private var drawingProgress: CGFloat = 0
+  @State private var endMarkerScale: CGFloat = 1
 
   var body: some View {
     GestureTemplatePreviewCanvas(
       template: template,
-      drawingProgress: reducesMotion ? 1 : drawingProgress
+      drawingProgress: drawingProgress,
+      endMarkerScale: endMarkerScale
     )
-    .task(id: animationKey) {
-      guard !reducesMotion else {
-        drawingProgress = 1
-        return
-      }
-
+    .task(id: template) {
       drawingProgress = 0
+      endMarkerScale = 1
       await Task.yield()
       guard !Task.isCancelled else { return }
-      withAnimation(.linear(duration: 1.1)) {
+      withAnimation(.timingCurve(0.22, 0.08, 0.20, 1.0, duration: 0.85)) {
         drawingProgress = 1
       }
+      try? await Task.sleep(for: .milliseconds(850))
+      guard !Task.isCancelled else { return }
+      withAnimation(.easeOut(duration: 0.07)) { endMarkerScale = 1.18 }
+      try? await Task.sleep(for: .milliseconds(70))
+      guard !Task.isCancelled else { return }
+      withAnimation(.easeInOut(duration: 0.10)) { endMarkerScale = 1 }
     }
-  }
-
-  private var animationKey: GesturePreviewAnimationKey {
-    GesturePreviewAnimationKey(
-      template: template,
-      reducesMotion: reducesMotion
-    )
   }
 }
 
@@ -3224,35 +3287,37 @@ private struct AnimatedGestureTemplatePreview: View {
 private struct GestureTemplatePreviewCanvas: View, @MainActor Animatable {
   let template: GestureTemplate
   var drawingProgress: CGFloat
+  var endMarkerScale: CGFloat = 1
   @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-  var animatableData: CGFloat {
-    get { drawingProgress }
-    set { drawingProgress = newValue }
+  var animatableData: AnimatablePair<CGFloat, CGFloat> {
+    get { AnimatablePair(drawingProgress, endMarkerScale) }
+    set {
+      drawingProgress = newValue.first
+      endMarkerScale = newValue.second
+    }
   }
 
   var body: some View {
     let useLuminous = LiquidGlassStyle.isAvailable && !reduceTransparency
     Canvas(rendersAsynchronously: true) { context, size in
-      let points = GesturePreviewLayout.scaledPoints(
-        template.points,
-        in: size
-      )
+      let scaled = GesturePreviewLayout.scaledPoints(template.points, in: size)
+      let points = LuminousTrailGeometry.trimmedPoints(scaled, progress: drawingProgress)
       guard let first = points.first else { return }
       let markerSize = min(size.width, size.height) < 80 ? 8.0 : 11.0
 
       if useLuminous {
-        let trimmed = LuminousTrailGeometry.trimmedPoints(points, progress: drawingProgress)
         let maxRadius: CGFloat = min(size.width, size.height) < 80 ? 1.85 : 2.35
         let glowBlur: CGFloat = min(size.width, size.height) < 80 ? 4.0 : 5.5
         LuminousCanvasTrail.draw(
           in: &context,
-          points: trimmed,
+          points: points,
           color: .accentColor,
           maxRadius: maxRadius,
           glowBlurRadius: glowBlur,
           showsMarkers: true,
           markerSize: markerSize,
+          endMarkerScale: endMarkerScale,
           showsLiveHead: drawingProgress < 0.995
         )
         return
@@ -3264,10 +3329,10 @@ private struct GestureTemplatePreviewCanvas: View, @MainActor Animatable {
         path.addLine(to: point)
       }
       context.stroke(
-        path.trimmedPath(from: 0, to: drawingProgress),
+        path,
         with: .color(.accentColor),
         style: StrokeStyle(
-          lineWidth: 3,
+          lineWidth: 4,
           lineCap: .round,
           lineJoin: .round
         )
@@ -3289,12 +3354,13 @@ private struct GestureTemplatePreviewCanvas: View, @MainActor Animatable {
       )
 
       if let last = points.last {
+        let endSize = markerSize * endMarkerScale
         let endMarker = Path(
           ellipseIn: CGRect(
-            x: last.x - markerSize / 2,
-            y: last.y - markerSize / 2,
-            width: markerSize,
-            height: markerSize
+            x: last.x - endSize / 2,
+            y: last.y - endSize / 2,
+            width: endSize,
+            height: endSize
           )
         )
         context.fill(endMarker, with: .color(.accentColor))
@@ -3328,12 +3394,8 @@ private struct GestureTemplatePreviewCanvas: View, @MainActor Animatable {
           }
       }
     }
+    .accessibilityHidden(true)
   }
-}
-
-private struct GesturePreviewAnimationKey: Hashable {
-  let template: GestureTemplate
-  let reducesMotion: Bool
 }
 
 enum GesturePreviewLayout {
@@ -4715,6 +4777,7 @@ private struct ActionPresetLibraryView: View {
               filteredPresets.count
             )
           )
+          .numericIndicator(filteredPresets.count)
           .font(.caption)
           .foregroundStyle(.secondary)
         }
@@ -4942,15 +5005,17 @@ private struct SaveActionPresetSheet: View {
 }
 
 private struct CustomWindowActionEditor: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.appearsActive) private var appearsActive
   @Binding var frame: NormalizedWindowFrame
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       GeometryReader { proxy in
         ZStack(alignment: .topLeading) {
-          RoundedRectangle(cornerRadius: 8)
+          RoundedRectangle(cornerRadius: 8, style: .continuous)
             .fill(.secondary.opacity(0.12))
-          RoundedRectangle(cornerRadius: 5)
+          RoundedRectangle(cornerRadius: 5, style: .continuous)
             .fill(Color.accentColor.opacity(0.65))
             .frame(
               width: proxy.size.width * previewWidth,
@@ -4960,6 +5025,7 @@ private struct CustomWindowActionEditor: View {
               x: proxy.size.width * previewX,
               y: proxy.size.height * previewY
             )
+            .animation(reduceMotion || !appearsActive ? nil : .snappy(duration: 0.22), value: frame)
         }
       }
       .frame(height: 130)
@@ -5027,6 +5093,7 @@ private struct CustomWindowActionEditor: View {
       step: 0.05
     ) {
       Text("\(title): \(Int(value.wrappedValue * 100))%")
+        .numericIndicator(value.wrappedValue)
         .font(.caption)
     }
   }
@@ -5099,6 +5166,7 @@ private struct SequenceActionEditor: View {
                 sequence.steps[index].delayAfter
               )
             )
+            .numericIndicator(sequence.steps[index].delayAfter)
           }
           Button(role: .destructive) {
             sequence.steps.remove(at: index)
@@ -5261,6 +5329,7 @@ struct ScriptActionEditor: View {
             script.timeout
           )
         )
+        .numericIndicator(script.timeout)
       }
 
       Toggle(
@@ -5361,7 +5430,7 @@ private struct SidebarPermissionCardBackgroundModifier: ViewModifier {
     if LiquidGlassStyle.isAvailable {
       content.adaptiveGlassCard(
         cornerRadius: 14,
-        tint: .orange,
+        tint: .orange.opacity(0.10),
         interactive: true
       )
     } else {
@@ -5414,7 +5483,7 @@ private struct AdaptiveCategoryChipBackgroundModifier: ViewModifier {
   func body(content: Content) -> some View {
     if LiquidGlassStyle.isAvailable {
       content.adaptiveGlassCapsule(
-        tint: isSelected ? .accentColor : nil,
+        tint: isSelected ? .accentColor.opacity(0.14) : nil,
         interactive: true
       )
     } else {

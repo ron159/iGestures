@@ -2,6 +2,15 @@ import AppKit
 import QuartzCore
 import os
 
+extension CALayer {
+  func centeredScaleTransform(_ scale: CGFloat) -> CATransform3D {
+    let dx = (0.5 - anchorPoint.x) * bounds.width * (1 - scale)
+    let dy = (0.5 - anchorPoint.y) * bounds.height * (1 - scale)
+    let translated = CATransform3DTranslate(transform, dx, dy, 0)
+    return CATransform3DScale(translated, scale, scale, 1)
+  }
+}
+
 @MainActor
 final class OverlayController {
   let eventSink: OverlayEventBuffer
@@ -19,7 +28,6 @@ final class OverlayController {
   private let feedbackLabel: NSTextField
   private var feedbackTask: Task<Void, Never>?
   private var feedbackPresentationGeneration = 0
-  private var feedbackGlassViewStorage: NSView?
   private let feedbackIconView = NSImageView()
   private var isHapticFeedbackEnabled = false
   var onInspectDiagnostic: (() -> Void)?
@@ -29,14 +37,16 @@ final class OverlayController {
     contentRect: NSRect(x: 0, y: 0, width: 320, height: 38),
     styleMask: .borderless, backing: .buffered, defer: false
   )
-  private var previewGlassViewStorage: NSView?
   private let previewIconView = NSImageView()
+  private var previewSymbolName: String?
   private let previewLabel = NSTextField(labelWithString: "")
   private var previewPoints: [GesturePoint] = []
   private var previewContext: GesturePreviewContext?
   private var previewTask: Task<Void, Never>?
   private var previewGeneration = 0
-  private var previewPresentationGeneration = 0
+  private var lastLockedMappingID: UUID?
+  private var lastSampleTime: CFTimeInterval = 0
+  private var lastSamplePoint: GesturePoint?
   private var isPreviewEnabled = true
   private var isPreviewEligible = false
   private var currentPreviewMatched = false
@@ -65,7 +75,7 @@ final class OverlayController {
 
     eventSink.setWakeHandler { [weak self] in
       Task { @MainActor [weak self] in
-        self?.wakeDisplayLink()
+        self?.processPendingUpdate()
       }
     }
     feedbackSink.setHandler { [weak self] feedback in
@@ -86,34 +96,38 @@ final class OverlayController {
     previewLabel.font = .systemFont(ofSize: 13, weight: .medium)
     previewLabel.lineBreakMode = .byTruncatingMiddle
 
-    if #available(macOS 26.0, *) {
-      previewPanel.backgroundColor = .clear
-      let container = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 38))
-      previewIconView.image = NSImage(
-        systemSymbolName: "hand.draw.fill",
-        accessibilityDescription: nil
-      )
-      previewIconView.symbolConfiguration = NSImage.SymbolConfiguration(
-        pointSize: 13,
-        weight: .semibold
-      )
-      previewIconView.contentTintColor = .controlAccentColor
-      previewIconView.frame = NSRect(x: 14, y: 10, width: 18, height: 18)
-      previewLabel.frame = NSRect(x: 38, y: 9, width: 268, height: 20)
-      container.addSubview(previewIconView)
-      container.addSubview(previewLabel)
+    previewIconView.symbolConfiguration = NSImage.SymbolConfiguration(
+      pointSize: 13, weight: .semibold)
+    previewIconView.contentTintColor = .controlAccentColor
+    previewIconView.frame = NSRect(x: 14, y: 10, width: 18, height: 18)
+    previewLabel.frame = NSRect(x: 38, y: 9, width: 268, height: 20)
+    previewLabel.autoresizingMask = [.width]
+    let container = panelContent(for: previewPanel, cornerRadius: 19)
+    container.addSubview(previewIconView)
+    container.addSubview(previewLabel)
+    previewIconView.wantsLayer = true
+    previewLabel.wantsLayer = true
+  }
 
-      let glassView = NSGlassEffectView(frame: container.bounds)
-      glassView.style = .regular
-      glassView.cornerRadius = 19
-      glassView.contentView = container
-      previewPanel.contentView = glassView
-      previewGlassViewStorage = glassView
+  private func panelContent(for panel: NSPanel, cornerRadius: CGFloat) -> NSView {
+    panel.backgroundColor = .clear
+    let content = NSView(frame: panel.contentRect(forFrameRect: panel.frame))
+    content.autoresizingMask = [.width, .height]
+    if #available(macOS 26.0, *) {
+      let glass = NSGlassEffectView(frame: content.bounds)
+      glass.style = .regular
+      glass.cornerRadius = cornerRadius
+      glass.contentView = content
+      panel.contentView = glass
     } else {
-      previewPanel.backgroundColor = .windowBackgroundColor.withAlphaComponent(0.94)
-      previewLabel.frame = NSRect(x: 12, y: 10, width: 296, height: 20)
-      previewPanel.contentView?.addSubview(previewLabel)
+      panel.contentView = content
+      content.wantsLayer = true
+      content.layer?.cornerCurve = .continuous
+      content.layer?.cornerRadius = cornerRadius
+      content.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
     }
+    panel.contentView?.wantsLayer = true
+    return content
   }
 
   private func configureFeedbackPanel() {
@@ -135,42 +149,76 @@ final class OverlayController {
     inspectButton.bezelStyle = .rounded
     inspectButton.isHidden = true
 
-    if #available(macOS 26.0, *) {
-      feedbackPanel.backgroundColor = .clear
-      let contentRect = feedbackPanel.contentRect(forFrameRect: feedbackPanel.frame)
-      let container = NSView(frame: contentRect)
-      feedbackIconView.symbolConfiguration = NSImage.SymbolConfiguration(
-        pointSize: 16,
-        weight: .semibold
-      )
-      feedbackIconView.frame = NSRect(x: 16, y: 19, width: 20, height: 20)
-      feedbackLabel.alignment = .left
-      feedbackLabel.frame = NSRect(x: 44, y: 12, width: 260, height: 34)
-      container.addSubview(feedbackIconView)
-      container.addSubview(feedbackLabel)
-      container.addSubview(inspectButton)
+    let container = panelContent(for: feedbackPanel, cornerRadius: 29)
+    feedbackIconView.symbolConfiguration = NSImage.SymbolConfiguration(
+      pointSize: 16, weight: .semibold)
+    container.addSubview(feedbackIconView)
+    container.addSubview(feedbackLabel)
+    container.addSubview(inspectButton)
+    feedbackIconView.wantsLayer = true
+  }
 
-      let glassView = NSGlassEffectView(frame: contentRect)
-      glassView.style = .regular
-      glassView.cornerRadius = 22
-      glassView.contentView = container
-      feedbackPanel.contentView = glassView
-      feedbackGlassViewStorage = glassView
-    } else {
-      feedbackPanel.backgroundColor = .windowBackgroundColor.withAlphaComponent(
-        0.94
-      )
-      feedbackLabel.alignment = .center
-      feedbackLabel.frame = NSRect(x: 12, y: 12, width: 296, height: 34)
-      feedbackPanel.contentView = NSView(
-        frame: feedbackPanel.contentRect(forFrameRect: feedbackPanel.frame)
-      )
-      feedbackPanel.contentView?.addSubview(feedbackLabel)
-      feedbackPanel.contentView?.addSubview(inspectButton)
+  private var reduceMotion: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+  private func present(_ panel: NSPanel, scale: CGFloat, rise: CGFloat, duration: TimeInterval) {
+    let target = panel.frame
+    if !reduceMotion {
+      panel.setFrameOrigin(CGPoint(x: target.minX, y: target.minY - rise))
+      if let layer = panel.contentView?.layer {
+        let zoom = CABasicAnimation(keyPath: "transform")
+        zoom.fromValue = layer.centeredScaleTransform(scale)
+        zoom.toValue = layer.transform
+        zoom.duration = duration
+        zoom.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(zoom, forKey: "hudScale")
+      }
+    }
+    panel.alphaValue = 0
+    panel.orderFrontRegardless()
+    NSAnimationContext.runAnimationGroup { context in
+      context.duration = duration
+      context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+      if !reduceMotion && rise > 0 {
+        panel.animator().setFrame(target, display: true)
+      }
+      panel.animator().alphaValue = 1
     }
   }
 
+  private func feedbackOutcome(_ feedback: GestureFeedback) -> GestureDiagnosticRecord.Outcome {
+    switch feedback {
+    case .executed: .executed
+    case .noMatch: .noMatch
+    case .ambiguous: .ambiguous
+    case .actionFailed: .actionFailed
+    case .cancelled: .cancelled
+    case .diagnostic(let detail): detail.outcome
+    }
+  }
+
+  private func animateFeedbackIcon(_ outcome: GestureDiagnosticRecord.Outcome) {
+    guard !reduceMotion, let layer = feedbackIconView.layer else { return }
+    let animation: CAKeyframeAnimation
+    switch outcome {
+    case .executed:
+      animation = CAKeyframeAnimation(keyPath: "transform")
+      let resting = NSValue(caTransform3D: layer.transform)
+      let enlarged = NSValue(caTransform3D: layer.centeredScaleTransform(1.16))
+      animation.values = [resting, enlarged, resting]
+      animation.duration = 0.18
+    case .noMatch, .ambiguous, .actionFailed:
+      animation = CAKeyframeAnimation(keyPath: "transform.translation.x")
+      animation.values = [0, -3, 3, -2, 2, 0]
+      animation.duration = 0.26
+    case .cancelled:
+      return
+    }
+    animation.calculationMode = .cubic
+    layer.add(animation, forKey: "feedbackIcon")
+  }
+
   private func showFeedback(_ feedback: GestureFeedback) {
+    guard isPreviewEnabled else { return }
     feedbackTask?.cancel()
     feedbackPresentationGeneration += 1
     let generation = feedbackPresentationGeneration
@@ -185,41 +233,29 @@ final class OverlayController {
     feedbackLabel.lineBreakMode = .byWordWrapping
     feedbackLabel.stringValue = feedbackText(feedback)
 
-    if #available(macOS 26.0, *),
-      let glassView = feedbackGlassViewStorage as? NSGlassEffectView
-    {
-      glassView.frame = NSRect(x: 0, y: 0, width: width, height: height)
-      glassView.cornerRadius = hasDetail ? 22 : 29
-      glassView.contentView?.frame = glassView.bounds
-      glassView.tintColor =
+    let outcome = feedbackOutcome(feedback)
+    let radius: CGFloat = hasDetail ? 22 : 29
+    if #available(macOS 26.0, *), let glass = feedbackPanel.contentView as? NSGlassEffectView {
+      glass.cornerRadius = radius
+      glass.tintColor =
         NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        ? nil
-        : feedbackTintColor(feedback)
-      let style = feedbackSymbolStyle(feedback)
-      feedbackIconView.image = NSImage(
-        systemSymbolName: style.symbolName,
-        accessibilityDescription: nil
-      )
-      feedbackIconView.contentTintColor = style.color
-      feedbackIconView.frame = NSRect(x: 18, y: (height - 20) / 2, width: 20, height: 20)
-
-      let labelWidth = hasDetail ? (width - 154) : (width - 64)
-      let labelHeight: CGFloat = hasDetail ? 46 : 24
-      feedbackLabel.alignment = .left
-      feedbackLabel.frame = NSRect(
-        x: 46,
-        y: (height - labelHeight) / 2,
-        width: labelWidth,
-        height: labelHeight
-      )
-      inspectButton.frame = NSRect(x: width - 102, y: (height - 30) / 2, width: 88, height: 30)
-      inspectButton.isHidden = !hasDetail
+        ? nil : feedbackTintColor(outcome)
     } else {
-      feedbackPanel.setContentSize(NSSize(width: hasDetail ? 440 : 320, height: 70))
-      feedbackLabel.frame = NSRect(x: 12, y: 12, width: hasDetail ? 318 : 296, height: 46)
-      inspectButton.frame = NSRect(x: 340, y: 20, width: 88, height: 30)
-      inspectButton.isHidden = !hasDetail
+      feedbackPanel.contentView?.layer?.cornerRadius = radius
     }
+    feedbackIconView.layer?.removeAnimation(forKey: "feedbackIcon")
+    let style = feedbackSymbolStyle(outcome)
+    feedbackIconView.image = NSImage(
+      systemSymbolName: style.symbolName, accessibilityDescription: nil)
+    feedbackIconView.contentTintColor = style.color
+    feedbackIconView.frame = NSRect(x: 18, y: (height - 20) / 2, width: 20, height: 20)
+    let labelHeight: CGFloat = hasDetail ? 46 : 24
+    feedbackLabel.frame = NSRect(
+      x: 46, y: (height - labelHeight) / 2,
+      width: width - (hasDetail ? 154 : 64), height: labelHeight
+    )
+    inspectButton.frame = NSRect(x: width - 102, y: (height - 30) / 2, width: 88, height: 30)
+    inspectButton.isHidden = !hasDetail
 
     let mouseLocation = NSEvent.mouseLocation
     let screen =
@@ -236,19 +272,8 @@ final class OverlayController {
       )
     }
 
-    if #available(macOS 26.0, *),
-      !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-    {
-      feedbackPanel.alphaValue = 0
-      feedbackPanel.orderFrontRegardless()
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0.16
-        feedbackPanel.animator().alphaValue = 1
-      }
-    } else {
-      feedbackPanel.alphaValue = 1
-      feedbackPanel.orderFrontRegardless()
-    }
+    present(feedbackPanel, scale: 0.96, rise: 6, duration: 0.20)
+    animateFeedbackIcon(outcome)
 
     if isHapticFeedbackEnabled {
       NSHapticFeedbackManager.defaultPerformer.perform(
@@ -266,36 +291,42 @@ final class OverlayController {
   }
 
   private func dismissFeedbackPanel(generation: Int? = nil) {
-    if #available(macOS 26.0, *),
-      !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-      feedbackPanel.isVisible
-    {
+    if feedbackPanel.isVisible {
       let activeGeneration = generation ?? feedbackPresentationGeneration
       NSAnimationContext.runAnimationGroup(
         { context in
-          context.duration = 0.18
+          context.duration = 0.16
+          context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+          if !reduceMotion {
+            feedbackPanel.animator().setFrame(
+              feedbackPanel.frame.offsetBy(dx: 0, dy: -3), display: true)
+          }
           feedbackPanel.animator().alphaValue = 0
         },
         completionHandler: { [weak self] in
           Task { @MainActor [weak self] in
             guard let self, activeGeneration == self.feedbackPresentationGeneration else { return }
-            self.feedbackPanel.orderOut(nil)
-            self.feedbackPanel.alphaValue = 1
+            self.hideFeedback()
           }
         }
       )
     } else {
-      feedbackPanel.orderOut(nil)
-      feedbackPanel.alphaValue = 1
+      hideFeedback()
     }
   }
 
   @objc private func inspectDiagnostic() {
     feedbackTask?.cancel()
     feedbackPresentationGeneration += 1
+    hideFeedback()
+    onInspectDiagnostic?()
+  }
+
+  private func hideFeedback() {
+    feedbackIconView.layer?.removeAnimation(forKey: "feedbackIcon")
+    feedbackPanel.contentView?.layer?.removeAnimation(forKey: "hudScale")
     feedbackPanel.orderOut(nil)
     feedbackPanel.alphaValue = 1
-    onInspectDiagnostic?()
   }
 
   func setHapticFeedbackEnabled(_ enabled: Bool) {
@@ -309,18 +340,16 @@ final class OverlayController {
       clearPreview()
       feedbackTask?.cancel()
       feedbackPresentationGeneration += 1
-      feedbackPanel.orderOut(nil)
-      feedbackPanel.alphaValue = 1
+      hideFeedback()
     }
   }
 
   private func clearPreview() {
     previewGeneration += 1
-    previewPresentationGeneration += 1
+    lastLockedMappingID = nil
     previewTask?.cancel()
     previewTask = nil
-    previewPanel.orderOut(nil)
-    previewPanel.alphaValue = 1
+    hidePreview()
     previewPoints.removeAll(keepingCapacity: true)
     previewContext = nil
     isPreviewEligible = false
@@ -346,56 +375,17 @@ final class OverlayController {
         previewContext?.useSecondaryAction == context.useSecondaryAction
       {
         currentPreviewMatched = true
-        previewLabel.stringValue = String(format: String(localized: "On release: %@"), match.name)
-        let panelWidth: CGFloat
-        if #available(macOS 26.0, *),
-          let glassView = previewGlassViewStorage as? NSGlassEffectView
-        {
-          let textWidth = ceil(previewLabel.intrinsicContentSize.width)
-          panelWidth = min(340, max(148, textWidth + 56))
-          previewPanel.setContentSize(NSSize(width: panelWidth, height: 38))
-          glassView.frame = NSRect(x: 0, y: 0, width: panelWidth, height: 38)
-          glassView.cornerRadius = 19
-          glassView.contentView?.frame = glassView.bounds
-          previewLabel.frame = NSRect(x: 38, y: 9, width: panelWidth - 52, height: 20)
-        } else {
-          panelWidth = 320
-        }
-
-        let location = NSEvent.mouseLocation
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(location) }) {
-          let bounds = screen.visibleFrame
-          let wasVisible = previewPanel.isVisible
-          previewPanel.setFrameOrigin(
-            NSPoint(
-              x: max(bounds.minX, min(location.x + 20, bounds.maxX - panelWidth)),
-              y: max(bounds.minY, min(location.y - 55, bounds.maxY - 38))
-            ))
-          if #available(macOS 26.0, *),
-            !wasVisible,
-            !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-          {
-            previewPanel.alphaValue = 0
-            previewPanel.orderFrontRegardless()
-            let presentationGen = previewPresentationGeneration
-            NSAnimationContext.runAnimationGroup(
-              { context in
-                context.duration = 0.14
-                if presentationGen == previewPresentationGeneration {
-                  previewPanel.animator().alphaValue = 1
-                }
-              },
-              completionHandler: nil
-            )
-          } else {
-            previewPanel.alphaValue = 1
-            previewPanel.orderFrontRegardless()
+        let switched = lastLockedMappingID != match.mappingID
+        if switched {
+          lastLockedMappingID = match.mappingID
+          for overlay in screenOverlays {
+            overlay.pathView.pulseMatch()
           }
         }
+        showPreview(match, context: context, switched: switched)
       } else {
         currentPreviewMatched = false
-        previewPanel.orderOut(nil)
-        previewPanel.alphaValue = 1
+        hidePreview()
       }
       if previewPoints != points || previewContext?.matchContext != context.matchContext
         || previewContext?.useSecondaryAction != context.useSecondaryAction
@@ -405,28 +395,98 @@ final class OverlayController {
     }
   }
 
+  private func hidePreview() {
+    previewPanel.orderOut(nil)
+    previewPanel.alphaValue = 1
+    previewPanel.contentView?.layer?.removeAnimation(forKey: "hudScale")
+    previewIconView.layer?.removeAnimation(forKey: "previewChange")
+    previewLabel.layer?.removeAnimation(forKey: "previewChange")
+  }
+
+  private func showPreview(
+    _ match: GestureSuggestion, context: GesturePreviewContext, switched: Bool
+  ) {
+    let location = NSEvent.mouseLocation
+    guard let bounds = NSScreen.screens.first(where: { $0.frame.contains(location) })?.visibleFrame
+    else { return }
+    let visible = previewPanel.isVisible
+    let mapping = context.mappings.first { $0.id == match.mappingID }
+    let symbol =
+      mapping.map { mapping in
+        previewSymbol(
+          for: (context.useSecondaryAction ? mapping.secondaryAction : nil) ?? mapping.action)
+      } ?? "hand.draw.fill"
+    let title = String(format: String(localized: "On release: %@"), match.name)
+    let changes = switched || title != previewLabel.stringValue || symbol != previewSymbolName
+    if visible && changes {
+      let fade = CATransition()
+      fade.type = .fade
+      fade.duration = 0.15
+      previewIconView.layer?.add(fade, forKey: "previewChange")
+      previewLabel.layer?.add(fade, forKey: "previewChange")
+    }
+    if changes {
+      previewSymbolName = symbol
+      previewIconView.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+      previewLabel.stringValue = title
+    }
+
+    let width = min(340, max(148, ceil(previewLabel.intrinsicContentSize.width) + 56))
+    let frame = NSRect(
+      x: max(bounds.minX, min(location.x + 20, bounds.maxX - width)),
+      y: max(bounds.minY, min(location.y - 55, bounds.maxY - 38)),
+      width: width, height: 38
+    )
+    if visible && changes && !reduceMotion {
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = 0.15
+        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        previewPanel.animator().setFrame(frame, display: true)
+      }
+    } else {
+      previewPanel.setFrame(frame, display: true)
+      if !visible {
+        present(previewPanel, scale: 0.95, rise: 0, duration: 0.14)
+      }
+    }
+  }
+
+  private func previewSymbol(for action: GestureAction) -> String {
+    switch action {
+    case .window, .customWindow: "macwindow"
+    case .keyboardShortcut: "command"
+    case .openURL: "globe"
+    case .openPath: "folder"
+    case .launchApplication: "app.badge"
+    case .system: "gearshape"
+    case .typeText: "text.cursor"
+    case .applicationMenu: "menubar.rectangle"
+    case .appleShortcut, .namedAction, .sequence: "bolt.circle"
+    case .script: "terminal"
+    case .none: "hand.draw.fill"
+    }
+  }
+
   private func feedbackSymbolStyle(
-    _ feedback: GestureFeedback
+    _ outcome: GestureDiagnosticRecord.Outcome
   ) -> (symbolName: String, color: NSColor) {
-    switch feedback {
+    switch outcome {
     case .executed:
       ("checkmark.circle.fill", .systemGreen)
     case .noMatch, .ambiguous:
       ("questionmark.circle.fill", .systemOrange)
     case .actionFailed:
       ("exclamationmark.triangle.fill", .systemRed)
-    case .diagnostic:
-      ("exclamationmark.triangle.fill", .systemOrange)
     case .cancelled:
       ("xmark.circle.fill", .secondaryLabelColor)
     }
   }
 
-  private func feedbackTintColor(_ feedback: GestureFeedback) -> NSColor? {
-    switch feedback {
+  private func feedbackTintColor(_ outcome: GestureDiagnosticRecord.Outcome) -> NSColor? {
+    switch outcome {
     case .executed:
       NSColor.systemGreen.withAlphaComponent(0.08)
-    case .noMatch, .ambiguous, .diagnostic:
+    case .noMatch, .ambiguous:
       NSColor.systemOrange.withAlphaComponent(0.10)
     case .actionFailed:
       NSColor.systemRed.withAlphaComponent(0.10)
@@ -481,11 +541,6 @@ final class OverlayController {
     }
   }
 
-  private func wakeDisplayLink() {
-    displayLink.isPaused = false
-    processPendingUpdate()
-  }
-
   @objc
   private func displayLinkDidFire(_ displayLink: CADisplayLink) {
     processPendingUpdate()
@@ -510,15 +565,19 @@ final class OverlayController {
     }
 
     if let startPoint = update.startPoint {
+      // A queued wake may arrive after a coalesced hide. Only an actual start
+      // should restart frame polling.
+      displayLink.isPaused = false
       trailDismissGeneration += 1
       trailDismissTask?.cancel()
       trailDismissTask = nil
       clearPreview()
       previewPoints = [startPoint]
+      lastSamplePoint = startPoint
+      lastSampleTime = CACurrentMediaTime()
       isPreviewEligible = true
       updateScreenOverlays(for: .current)
       for overlay in screenOverlays {
-        overlay.pathView.resetPresentation()
         overlay.pathView.begin(
           at: screenLayout.localPoint(
             for: startPoint,
@@ -535,6 +594,15 @@ final class OverlayController {
       } else {
         clearPreview()
       }
+      // The input buffer coalesces coordinates without timestamps. Distribute the
+      // elapsed frame interval over this batch, once for all connected displays.
+      let now = CACurrentMediaTime()
+      let interval = max(now - lastSampleTime, 1.0 / 240) / Double(update.points.count)
+      lastSampleTime = now
+      let speeds = update.points.map { point -> CGFloat in
+        defer { lastSamplePoint = point }
+        return CGFloat(point.distance(to: lastSamplePoint ?? point)) / interval
+      }
       for overlay in screenOverlays {
         overlay.pathView.append(
           update.points.map {
@@ -542,11 +610,13 @@ final class OverlayController {
               for: $0,
               relativeTo: overlay.screen.appKitFrame
             )
-          }
+          },
+          velocities: speeds
         )
       }
     }
     if update.shouldHide {
+      lastSamplePoint = nil
       let matchedOnRelease =
         currentPreviewMatched
         || (isPreviewEligible
@@ -777,6 +847,7 @@ private final class GesturePathView: NSView {
   private let coreLayer = CAShapeLayer()
   private let headOrbLayer = CAShapeLayer()
   private var points: [CGPoint] = []
+  private var velocities: [CGFloat] = []
   private var fallbackPath = CGMutablePath()
   private var trailColor: NSColor
 
@@ -842,7 +913,9 @@ private final class GesturePathView: NSView {
   }
 
   func begin(at point: CGPoint, scale: CGFloat) {
+    resetPresentation()
     points = [point]
+    velocities = [0]
     fallbackPath = CGMutablePath()
     fallbackPath.move(to: point)
 
@@ -867,8 +940,10 @@ private final class GesturePathView: NSView {
     commitPath()
   }
 
-  func append(_ newPoints: [CGPoint]) {
+  func append(_ newPoints: [CGPoint], velocities speeds: [CGFloat]) {
     guard !newPoints.isEmpty else { return }
+    if points.count == 1, let first = speeds.first { velocities[0] = first }
+    velocities.append(contentsOf: speeds)
     for point in newPoints {
       points.append(point)
       fallbackPath.addLine(to: point)
@@ -878,6 +953,7 @@ private final class GesturePathView: NSView {
 
   func clear() {
     points.removeAll(keepingCapacity: true)
+    velocities.removeAll(keepingCapacity: true)
     fallbackPath = CGMutablePath()
     CATransaction.begin()
     CATransaction.setDisableActions(true)
@@ -894,6 +970,7 @@ private final class GesturePathView: NSView {
     CATransaction.setDisableActions(true)
     for sublayer in [glowLayer, shapeLayer, coreLayer, headOrbLayer] {
       sublayer.removeAllAnimations()
+      sublayer.mask = nil
       sublayer.opacity = 1
     }
     glowLayer.shadowRadius = 8.5
@@ -901,8 +978,24 @@ private final class GesturePathView: NSView {
     CATransaction.commit()
   }
 
+  func pulseMatch() {
+    guard usesLuminousTrail, !headOrbLayer.isHidden,
+      !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    else { return }
+    let pulse = CAKeyframeAnimation(keyPath: "transform.scale")
+    pulse.values = [1, 1.32, 1]
+    pulse.duration = 0.08
+    let lift = CAKeyframeAnimation(keyPath: "shadowRadius")
+    lift.values = [7.5, 10, 7.5]
+    lift.duration = pulse.duration
+    headOrbLayer.add(pulse, forKey: "matchPulse")
+    headOrbLayer.add(lift, forKey: "matchLift")
+  }
+
   func playReleaseAnimation(matched: Bool) {
-    guard usesLuminousTrail else { return }
+    guard usesLuminousTrail, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+      return
+    }
 
     let duration: CFTimeInterval = matched ? 0.24 : 0.13
     CATransaction.begin()
@@ -914,8 +1007,29 @@ private final class GesturePathView: NSView {
     CATransaction.commit()
 
     CATransaction.begin()
+    CATransaction.setDisableActions(true)
     if matched {
-      let fadeKeyTimes: [NSNumber] = [0.0, 0.22, 1.0]
+      let centerline = LuminousTrailGeometry.centerline(from: points)
+      let sweep = CABasicAnimation(keyPath: "strokeStart")
+      sweep.fromValue = 0
+      sweep.toValue = 1
+      sweep.duration = 0.23
+      sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+      for ribbon in [shapeLayer, coreLayer, glowLayer] {
+        let mask = CAShapeLayer()
+        mask.frame = ribbon.bounds
+        mask.contentsScale = ribbon.contentsScale
+        mask.path = centerline
+        mask.strokeColor = NSColor.white.cgColor
+        mask.fillColor = nil
+        mask.lineCap = .round
+        mask.lineJoin = .round
+        mask.lineWidth = ribbon === glowLayer ? 48 : 8
+        mask.strokeStart = 1
+        ribbon.mask = mask
+        mask.add(sweep, forKey: "tailSweep")
+      }
+      let fadeKeyTimes: [NSNumber] = [0.0, 0.55, 1.0]
 
       let ribbonFade = CAKeyframeAnimation(keyPath: "opacity")
       ribbonFade.values = [1.0, 1.0, 0.0]
@@ -989,8 +1103,16 @@ private final class GesturePathView: NSView {
   private func commitPath() {
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    if usesLuminousTrail {
-      let ribbon = LuminousTrailGeometry.buildRibbon(from: points, maxRadius: 2.8)
+    let luminous = usesLuminousTrail
+    if glowLayer.isHidden == luminous {
+      glowLayer.isHidden = !luminous
+      coreLayer.isHidden = !luminous
+      applyColors()
+    }
+    if luminous {
+      let ribbon = LuminousTrailGeometry.buildRibbon(
+        from: points, maxRadius: 2.8, velocities: velocities
+      )
       shapeLayer.path = ribbon.bodyPath
       glowLayer.path = ribbon.glowPath
       glowLayer.shadowPath = ribbon.glowPath

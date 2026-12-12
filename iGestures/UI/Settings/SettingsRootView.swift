@@ -381,7 +381,7 @@ struct GeneralSettingsView: View {
       step: 0.05
     ) {
       Text(triggerDurationLabel(model.triggerDuration))
-        .monospacedDigit()
+        .numericIndicator(model.triggerDuration)
     }
   }
 
@@ -431,6 +431,9 @@ struct GeneralSettingsView: View {
 }
 
 private struct ApplicationIconPicker: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.appearsActive) private var appearsActive
+  @Namespace private var selection
   @ObservedObject var model: AppModel
 
   private let columns = [
@@ -478,7 +481,9 @@ private struct ApplicationIconPicker: View {
     let isSelected = model.applicationIcon == icon
 
     return Button {
-      model.setApplicationIcon(icon)
+      withAnimation(reduceMotion || !appearsActive ? nil : .snappy(duration: 0.26)) {
+        model.setApplicationIcon(icon)
+      }
     } label: {
       VStack(spacing: 6) {
         ZStack(alignment: .bottomTrailing) {
@@ -502,6 +507,7 @@ private struct ApplicationIconPicker: View {
               .symbolRenderingMode(.palette)
               .foregroundStyle(.white, .tint)
               .background(Circle().fill(.background))
+              .transition(reduceMotion ? .opacity : .scale(scale: 0.65).combined(with: .opacity))
               .adaptiveWindowFocusOpacity()
               .accessibilityHidden(true)
           }
@@ -513,7 +519,7 @@ private struct ApplicationIconPicker: View {
       }
       .frame(maxWidth: .infinity)
       .padding(8)
-      .modifier(IconChoiceTileStyle(isSelected: isSelected))
+      .modifier(IconChoiceTileStyle(isSelected: isSelected, selection: selection))
     }
     .buttonStyle(.plain)
     .accessibilityLabel(icon.localizedName)
@@ -763,6 +769,7 @@ struct AdvancedSettingsView: View {
               model.mappingCount
             )
           )
+          .numericIndicator(model.mappingCount)
         }
 
         if !model.applicationExclusions.isEmpty {
@@ -908,7 +915,7 @@ struct AdvancedSettingsView: View {
                     record in
                     HStack {
                       Text(record.timestamp, style: .time)
-                        .monospacedDigit()
+                        .numericIndicator(record.timestamp)
                         .foregroundStyle(.secondary)
                       Text(record.summary)
                       Spacer()
@@ -1471,14 +1478,17 @@ private struct MappingImportPreviewView: View {
         GridRow {
           Text(String(localized: "New Mappings"))
           Text("\(preview.mappingsToAdd)")
+            .numericIndicator(preview.mappingsToAdd)
         }
         GridRow {
           Text(String(localized: "Configuration Sets"))
           Text("\(preview.importedConfigurationSetCount)")
+            .numericIndicator(preview.importedConfigurationSetCount)
         }
         GridRow {
           Text(String(localized: "Named Actions"))
           Text("\(preview.importedNamedActionCount)")
+            .numericIndicator(preview.importedNamedActionCount)
         }
         GridRow {
           Text(String(localized: "Action Types"))
@@ -1487,6 +1497,7 @@ private struct MappingImportPreviewView: View {
         GridRow {
           Text(String(localized: "Conflicts"))
           Text("\(preview.conflicts.count)")
+            .numericIndicator(preview.conflicts.count)
             .foregroundStyle(
               preview.conflicts.isEmpty
                 ? Color.secondary
@@ -1576,25 +1587,44 @@ private struct MappingImportPreviewView: View {
 }
 
 struct TriggerButtonRecorderView: View {
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+  @Environment(\.appearsActive) private var appearsActive
+  @State private var pointerInside = false
+  @State private var generation = 0
   @ObservedObject var model: AppModel
   let onRecord: (GestureTriggerButton) -> Void
   @State private var recordingID: UUID?
 
   var body: some View {
+    let recording = recordingID != nil
     Button {
-      beginRecording()
+      if recording { cancelRecording() } else { beginRecording() }
     } label: {
-      Label(
-        recordingID == nil
-          ? String(localized: "Record Trigger…")
-          : String(localized: "Press a Trigger…"),
-        systemImage:
-          recordingID == nil ? "record.circle" : "record.circle.fill"
-      )
+      Label {
+        Text(
+          recording ? String(localized: "Press a Trigger…") : String(localized: "Record Trigger…")
+        )
+      } icon: {
+        if recording && appearsActive {
+          listeningIndicator.accessibilityHidden(true)
+        } else {
+          Image(systemName: "record.circle")
+        }
+      }
+      .foregroundStyle(recording ? Color.accentColor : .primary)
     }
-    .disabled(
-      recordingID != nil || model.eventTapState != .running
-    )
+    .tint(recording && !reduceTransparency ? Color.accentColor.opacity(0.14) : nil)
+    .disabled(model.eventTapState != .running)
+    .onHover { pointerInside = $0 }
+    .onChange(of: appearsActive) { if !appearsActive { cancelRecording() } }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification))
+    { _ in
+      cancelRecording()
+    }
+    .onChange(of: model.eventTapState) {
+      if model.eventTapState != .running { cancelRecording() }
+    }
     .help(
       recordingID == nil
         ? String(localized: "Record a mouse button or keyboard key.")
@@ -1608,12 +1638,36 @@ struct TriggerButtonRecorderView: View {
     }
   }
 
+  @ViewBuilder
+  private var listeningIndicator: some View {
+    if reduceMotion {
+      Image(systemName: "record.circle.fill")
+    } else {
+      TimelineView(.animation(minimumInterval: 1.0 / 24)) { timeline in
+        let phase = timeline.date.timeIntervalSinceReferenceDate * 7
+        HStack(spacing: 2) {
+          ForEach(0..<3, id: \.self) { index in
+            Capsule()
+              .fill(Color.accentColor)
+              .frame(width: 2, height: 8 + 3 * sin(phase + Double(index) * 1.7))
+          }
+        }
+        .frame(width: 14, height: 14)
+      }
+    }
+  }
+
   private func beginRecording() {
-    guard recordingID == nil else { return }
+    guard recordingID == nil, model.eventTapState == .running else { return }
+    generation &+= 1
+    let started = generation
     recordingID = model.beginTriggerButtonRecording { button in
       Task { @MainActor in
-        onRecord(button)
-        recordingID = nil
+        guard generation == started, recordingID != nil else { return }
+        // The tap consumes mouse-down before the button can receive a second click.
+        let cancel = button == .left && pointerInside
+        cancelRecording()
+        if !cancel { onRecord(button) }
       }
     }
   }
@@ -1631,13 +1685,15 @@ struct PermissionsSettingsView: View {
   var body: some View {
     Form {
       Section {
-        Label(
-          permissionOverview,
-          systemImage:
-            missingPermissionCount == 0
-            ? "checkmark.shield.fill"
-            : "exclamationmark.shield.fill"
-        )
+        Label {
+          Text(permissionOverview).numericIndicator(missingPermissionCount)
+        } icon: {
+          Image(
+            systemName: missingPermissionCount == 0
+              ? "checkmark.shield.fill" : "exclamationmark.shield.fill"
+          )
+          .permissionSymbol(granted: missingPermissionCount == 0)
+        }
         .font(.headline)
         .foregroundStyle(
           missingPermissionCount == 0 ? Color.green : Color.orange
@@ -1753,14 +1809,12 @@ struct PermissionsSettingsView: View {
   }
 
   private func diagnosticLabel(isGranted: Bool) -> some View {
-    Label(
-      isGranted
-        ? String(localized: "Granted")
-        : String(localized: "Missing"),
-      systemImage: isGranted
-        ? "checkmark.circle.fill"
-        : "exclamationmark.triangle.fill"
-    )
+    Label {
+      Text(isGranted ? String(localized: "Granted") : String(localized: "Missing"))
+    } icon: {
+      Image(systemName: isGranted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+        .permissionSymbol(granted: isGranted)
+    }
     .foregroundStyle(isGranted ? .green : .orange)
   }
 
@@ -1853,42 +1907,23 @@ private struct AdaptiveLegacyFormPadding: ViewModifier {
 
 private struct IconChoiceTileStyle: ViewModifier {
   let isSelected: Bool
+  let selection: Namespace.ID
 
-  @ViewBuilder
   func body(content: Content) -> some View {
-    if LiquidGlassStyle.isAvailable {
-      content
-        .background(
-          RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(isSelected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.03))
-        )
-        .overlay {
-          RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .stroke(
-              isSelected ? Color.accentColor : Color.primary.opacity(0.07),
-              lineWidth: isSelected ? 1.5 : 1
-            )
+    let tile = RoundedRectangle(
+      cornerRadius: LiquidGlassStyle.isAvailable ? 14 : 10, style: .continuous
+    )
+    content
+      .background {
+        tile.fill(Color.primary.opacity(0.035))
+          .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
+        if isSelected {
+          tile.fill(Color.accentColor.opacity(0.14))
+            .strokeBorder(Color.accentColor, lineWidth: 1.5)
             .adaptiveWindowFocusOpacity(inactive: 0.45)
+            .matchedGeometryEffect(id: "selection", in: selection)
         }
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-    } else {
-      content
-        .background(
-          RoundedRectangle(cornerRadius: 10)
-            .fill(
-              isSelected
-                ? Color.accentColor.opacity(0.12)
-                : Color.clear
-            )
-        )
-        .overlay {
-          RoundedRectangle(cornerRadius: 10)
-            .stroke(
-              isSelected ? Color.accentColor : Color.clear,
-              lineWidth: 1.5
-            )
-        }
-        .contentShape(RoundedRectangle(cornerRadius: 10))
-    }
+      }
+      .contentShape(tile)
   }
 }

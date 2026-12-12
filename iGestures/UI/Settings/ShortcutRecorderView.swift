@@ -80,6 +80,9 @@ final class ShortcutRecorderControl: NSControl {
   private var glassViewStorage: NSView?
   private var session: ShortcutRecordingSession?
   private var systemCaptureID: UUID?
+  private var captureGeneration = 0
+  private var labelLeading: NSLayoutConstraint!
+  private let bars = (0..<3).map { _ in CALayer() }
 
   override var intrinsicContentSize: NSSize {
     NSSize(width: Self.defaultWidth, height: Self.controlHeight)
@@ -100,9 +103,10 @@ final class ShortcutRecorderControl: NSControl {
   override init(frame frameRect: NSRect) {
     super.init(frame: frameRect)
     wantsLayer = true
+    let radius = Self.controlHeight / 2
+    layer?.cornerRadius = radius
+    layer?.cornerCurve = .continuous
     if #available(macOS 26.0, *) {
-      let radius = Self.controlHeight / 2
-      layer?.cornerRadius = radius
       layer?.borderWidth = 0
       let glassView = PassthroughGlassEffectView(frame: bounds)
       glassView.autoresizingMask = [.width, .height]
@@ -111,8 +115,16 @@ final class ShortcutRecorderControl: NSControl {
       addSubview(glassView)
       glassViewStorage = glassView
     } else {
-      layer?.cornerRadius = 6
       layer?.borderWidth = 1
+    }
+    for (index, bar) in bars.enumerated() {
+      let height: CGFloat = index == 1 ? 11 : 7
+      bar.bounds = CGRect(x: 0, y: 0, width: 2, height: height)
+      bar.position = CGPoint(x: 10 + 4 * index, y: 12)
+      bar.cornerRadius = 1
+      bar.zPosition = 1
+      bar.isHidden = true
+      layer?.addSublayer(bar)
     }
     target = self
     action = #selector(beginRecording)
@@ -120,10 +132,12 @@ final class ShortcutRecorderControl: NSControl {
     label.font = .systemFont(ofSize: 12, weight: .medium)
     label.alignment = .center
     label.lineBreakMode = .byTruncatingMiddle
+    label.wantsLayer = true
     label.translatesAutoresizingMaskIntoConstraints = false
     addSubview(label)
+    labelLeading = label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8)
     NSLayoutConstraint.activate([
-      label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+      labelLeading,
       label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
       label.centerYAnchor.constraint(equalTo: centerYAnchor),
       widthAnchor.constraint(greaterThanOrEqualToConstant: Self.minimumWidth),
@@ -153,12 +167,16 @@ final class ShortcutRecorderControl: NSControl {
   @objc private func beginRecording() {
     guard window?.makeFirstResponder(self) == true else { return }
     stopSystemCapture()
+    captureGeneration &+= 1
+    let started = captureGeneration
+    label.layer?.removeAnimation(forKey: "shortcutCommit")
     var recording = ShortcutRecordingSession(shortcut: shortcut)
     recording.begin()
     session = recording
     systemCaptureID = beginSystemCapture? { [weak self] keyCode, modifiers in
       Task { @MainActor [weak self] in
-        self?.handleKeyDown(
+        guard let self, captureGeneration == started else { return }
+        handleKeyDown(
           keyCode: keyCode,
           modifiers: modifiers
         )
@@ -192,10 +210,47 @@ final class ShortcutRecorderControl: NSControl {
   }
 
   override func viewWillMove(toWindow newWindow: NSWindow?) {
-    if newWindow == nil {
+    if let window {
+      NSWorkspace.shared.notificationCenter.removeObserver(
+        self, name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+      NotificationCenter.default.removeObserver(
+        self, name: NSWindow.didResignKeyNotification, object: window)
+      NotificationCenter.default.removeObserver(
+        self, name: NSWindow.didChangeOcclusionStateNotification, object: window)
       cancelRecording()
     }
+    if let newWindow {
+      NSWorkspace.shared.notificationCenter.addObserver(
+        self, selector: #selector(accessibilityChanged),
+        name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
+      )
+      updateAppearance()
+      for name in [NSWindow.didResignKeyNotification, NSWindow.didChangeOcclusionStateNotification]
+      {
+        NotificationCenter.default.addObserver(
+          self, selector: #selector(windowActivityChanged), name: name, object: newWindow
+        )
+      }
+    }
     super.viewWillMove(toWindow: newWindow)
+  }
+
+  override func viewDidHide() {
+    super.viewDidHide()
+    cancelRecording()
+  }
+
+  @objc private func windowActivityChanged() {
+    if window?.isKeyWindow != true || window?.occlusionState.contains(.visible) != true {
+      cancelRecording()
+    }
+  }
+
+  @objc private func accessibilityChanged() {
+    if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+      label.layer?.removeAnimation(forKey: "shortcutCommit")
+    }
+    updateAppearance()
   }
 
   override func viewDidChangeEffectiveAppearance() {
@@ -232,14 +287,27 @@ final class ShortcutRecorderControl: NSControl {
   }
 
   private func commit(_ shortcut: KeyboardShortcut) {
-    self.shortcut = shortcut
+    if window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor {
+      let change = CATransition()
+      change.duration = 0.15
+      change.timingFunction = CAMediaTimingFunction(name: .easeOut)
+      if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        change.type = .fade
+      } else {
+        change.type = .push
+        change.subtype = .fromTop
+      }
+      label.layer?.add(change, forKey: "shortcutCommit")
+    }
     session = nil
+    self.shortcut = shortcut
     stopSystemCapture()
     onChange?(shortcut)
     updateAppearance()
   }
 
   private func cancelRecording() {
+    label.layer?.removeAnimation(forKey: "shortcutCommit")
     session = nil
     stopSystemCapture()
     updateLabel()
@@ -257,22 +325,57 @@ final class ShortcutRecorderControl: NSControl {
   }
 
   private func updateAppearance() {
+    let listening =
+      session?.isRecording == true && window?.isKeyWindow == true
+      && !isHiddenOrHasHiddenAncestor
+    let animate = listening && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    let solid = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+    labelLeading?.constant = listening ? 22 : 8
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
     effectiveAppearance.performAsCurrentDrawingAppearance {
-      let isFocused = window?.firstResponder === self
+      layer?.removeAnimation(forKey: "listeningBorder")
+      for (index, bar) in bars.enumerated() {
+        bar.removeAnimation(forKey: "listeningBar")
+        bar.isHidden = !listening
+        bar.backgroundColor = NSColor.controlAccentColor.cgColor
+        if animate {
+          let wave = CABasicAnimation(keyPath: "transform.scale.y")
+          wave.fromValue = 0.55
+          wave.toValue = 1.12
+          wave.duration = 0.44
+          wave.timeOffset = Double(index) * 0.17
+          wave.autoreverses = true
+          wave.repeatCount = .infinity
+          wave.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+          bar.add(wave, forKey: "listeningBar")
+        }
+      }
+      if animate {
+        let pulse = CABasicAnimation(keyPath: "borderColor")
+        pulse.fromValue = NSColor.controlAccentColor.withAlphaComponent(0.48).cgColor
+        pulse.toValue = NSColor.controlAccentColor.cgColor
+        pulse.duration = 0.85
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        pulse.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+        layer?.add(pulse, forKey: "listeningBorder")
+      }
       if #available(macOS 26.0, *),
         let glassView = glassViewStorage as? NSGlassEffectView
       {
-        layer?.borderWidth = isFocused ? 1.5 : 0
-        layer?.borderColor =
-          (isFocused ? NSColor.controlAccentColor : NSColor.clear).cgColor
-        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.borderWidth = listening ? 1.5 : 0
+        layer?.borderColor = (listening ? NSColor.controlAccentColor : NSColor.clear).cgColor
+        layer?.backgroundColor = (solid ? NSColor.controlBackgroundColor : NSColor.clear).cgColor
+        glassView.isHidden = solid
         glassView.tintColor =
-          isFocused
+          listening && !solid
           ? NSColor.controlAccentColor.withAlphaComponent(0.14)
           : nil
       } else {
         layer?.borderColor =
-          (isFocused ? NSColor.controlAccentColor : NSColor.separatorColor)
+          (listening ? NSColor.controlAccentColor : NSColor.separatorColor)
           .cgColor
         layer?.backgroundColor = NSColor.controlBackgroundColor.cgColor
       }

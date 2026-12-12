@@ -167,6 +167,11 @@ private final class SettingsWindowController:
         defer: false
       )
       window.title = String(localized: "Welcome to iGestures")
+      if #available(macOS 26.0, *) {
+        window.styleMask.insert(.fullSizeContentView)
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+      }
       window.contentViewController = NSHostingController(
         rootView: OnboardingView(model: model)
           .preferredColorScheme(model.interfaceAppearance.preferredColorScheme)
@@ -178,7 +183,7 @@ private final class SettingsWindowController:
       window.center()
       onboardingWindowController = NSWindowController(window: window)
     } else if let window = onboardingWindowController?.window,
-      window.contentLayoutRect.width < 660 || window.contentLayoutRect.height < 560
+      window.contentView.map({ $0.bounds.width < 660 || $0.bounds.height < 560 }) == true
     {
       window.contentMinSize = NSSize(width: 660, height: 560)
       window.setContentSize(NSSize(width: 660, height: 560))
@@ -504,7 +509,10 @@ struct IGesturesAppShortcuts: AppShortcutsProvider {
 private struct OnboardingView: View {
   @ObservedObject var model: AppModel
 
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.appearsActive) private var appearsActive
   @State private var step = 0
+  @State private var forward = true
   @State private var selectedPresetIDs = Set(
     GesturePresetLibrary.builtIn.prefix(3).map(\.id)
   )
@@ -523,7 +531,8 @@ private struct OnboardingView: View {
               Capsule()
                 .fill(index == step ? Color.accentColor : Color.secondary.opacity(0.28))
                 .frame(width: index == step ? 22 : 8, height: 6)
-                .animation(.easeInOut(duration: 0.2), value: step)
+                .animation(
+                  appearsActive && !reduceMotion ? .easeInOut(duration: 0.2) : nil, value: step)
             }
           }
           .accessibilityElement(children: .ignore)
@@ -543,21 +552,16 @@ private struct OnboardingView: View {
             )
           )
           .foregroundStyle(.secondary)
+          .numericIndicator(step)
         }
       }
 
-      Group {
-        switch step {
-        case 0:
-          permissionStep
-        case 1:
-          triggerStep
-        case 2:
-          presetStep
-        default:
-          practiceStep
-        }
+      ZStack {
+        stepContent
+          .id(step)
+          .transition(stepTransition)
       }
+      .animation(appearsActive ? .easeInOut(duration: 0.22) : nil, value: step)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
 
       if !LiquidGlassStyle.isAvailable {
@@ -572,12 +576,14 @@ private struct OnboardingView: View {
         Spacer()
         if step > 0 {
           Button(String(localized: "Back")) {
+            forward = false
             step -= 1
           }
           .adaptiveGlassButtonStyle()
         }
         if step < 3 {
           Button(String(localized: "Continue")) {
+            forward = true
             step += 1
           }
           .adaptiveGlassButtonStyle(prominent: true)
@@ -594,6 +600,7 @@ private struct OnboardingView: View {
       }
     }
     .padding(28)
+    .padding(.top, LiquidGlassStyle.isAvailable ? 8 : 0)
     .frame(
       minWidth: 660,
       idealWidth: 660,
@@ -613,6 +620,25 @@ private struct OnboardingView: View {
     .onChange(of: selectedPresetIDs) {
       practiceSucceeded = false
     }
+  }
+
+  @ViewBuilder
+  private var stepContent: some View {
+    switch step {
+    case 0: permissionStep
+    case 1: triggerStep
+    case 2: presetStep
+    default: practiceStep
+    }
+  }
+
+  private var stepTransition: AnyTransition {
+    guard appearsActive, !reduceMotion else { return .opacity }
+    let offset: CGFloat = forward ? 16 : -16
+    return .asymmetric(
+      insertion: .offset(x: offset).combined(with: .opacity),
+      removal: .offset(x: -offset).combined(with: .opacity)
+    )
   }
 
   private var permissionStep: some View {
@@ -833,20 +859,23 @@ private struct OnboardingView: View {
     _ title: String,
     isGranted: Bool
   ) -> some View {
-    Label(
-      title,
-      systemImage:
-        isGranted
-        ? "checkmark.circle.fill"
-        : "exclamationmark.circle.fill"
-    )
+    Label {
+      Text(title)
+    } icon: {
+      Image(systemName: isGranted ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+        .permissionSymbol(granted: isGranted)
+    }
     .foregroundStyle(isGranted ? .green : .orange)
+    .accessibilityValue(isGranted ? String(localized: "Granted") : String(localized: "Missing"))
   }
 }
 
 struct GesturePracticePad: View {
   let template: GestureTemplate
   @Binding var succeeded: Bool
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @Environment(\.appearsActive) private var appearsActive
+  @State private var isDrawing = false
   @State private var points: [GesturePoint] = []
   @State private var message = String(
     localized: "Draw here without executing an action."
@@ -877,6 +906,10 @@ struct GesturePracticePad: View {
           lineWidth: 1
         )
       }
+      PrecisionDotGrid.draw(
+        in: &context, size: size,
+        cursor: isDrawing && appearsActive && !reduceMotion ? points.last : nil
+      )
       guard let first = points.first else { return }
       let strokeColor: Color = succeeded ? .green : .accentColor
       if useLuminous {
@@ -888,7 +921,7 @@ struct GesturePracticePad: View {
           maxRadius: 2.5,
           glowBlurRadius: 5.5,
           showsMarkers: false,
-          showsLiveHead: !succeeded
+          showsLiveHead: isDrawing
         )
         return
       }
@@ -919,6 +952,14 @@ struct GesturePracticePad: View {
     .gesture(
       DragGesture(minimumDistance: 0)
         .onChanged {
+          if !isDrawing {
+            points.removeAll(keepingCapacity: true)
+            isDrawing = true
+            if succeeded {
+              succeeded = false
+              message = String(localized: "Draw here without executing an action.")
+            }
+          }
           points.append(
             GesturePoint(
               x: Float($0.location.x),
@@ -927,18 +968,34 @@ struct GesturePracticePad: View {
           )
         }
         .onEnded { _ in
+          isDrawing = false
           validate()
         }
     )
+    .onChange(of: appearsActive) { if !appearsActive { isDrawing = false } }
+    .onDisappear { isDrawing = false }
+    .onChange(of: template) {
+      points.removeAll(keepingCapacity: true)
+      succeeded = false
+      message = String(localized: "Draw here without executing an action.")
+    }
     .overlay(alignment: .bottom) {
       if LiquidGlassStyle.isAvailable {
-        Text(message)
-          .font(.callout)
-          .foregroundStyle(succeeded ? .green : .secondary)
-          .padding(.horizontal, 12)
-          .padding(.vertical, 6)
-          .adaptiveGlassCapsule(tint: succeeded ? .green.opacity(0.15) : nil)
-          .padding(10)
+        HStack(spacing: 5) {
+          if succeeded {
+            Image(systemName: "checkmark.circle.fill")
+              .transition(reduceMotion ? .opacity : .scale(scale: 0.65).combined(with: .opacity))
+          }
+          Text(message).contentTransition(.opacity)
+        }
+        .font(.callout)
+        .foregroundStyle(succeeded ? .green : .secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .adaptiveGlassCapsule(tint: succeeded ? .green.opacity(0.08) : nil)
+        .animation(appearsActive && !reduceMotion ? .snappy(duration: 0.24) : nil, value: succeeded)
+        .accessibilityHidden(true)
+        .padding(10)
       } else {
         Text(message)
           .font(.callout)
@@ -994,6 +1051,8 @@ private struct OnboardingChecklistCardModifier: ViewModifier {
       withLength: NSStatusItem.variableLength
     )
     private let menu = NSMenu()
+    private var pulseGeneration = 0
+    private var temporarilyLayerBacked = false
     private var cancellables: Set<AnyCancellable> = []
 
     init(
@@ -1178,6 +1237,15 @@ private struct OnboardingChecklistCardModifier: ViewModifier {
     }
 
     private func observeState() {
+      model.diagnosticsState.$records
+        .map(\.last)
+        .removeDuplicates { $0?.id == $1?.id }
+        .dropFirst()
+        .sink { [weak self] record in
+          if record?.outcome == .executed { self?.confirmExecution() }
+        }
+        .store(in: &cancellables)
+
       Publishers.Merge4(
         model.$isEnabled.map { _ in () },
         model.$isPracticingGesture.map { _ in () },
@@ -1189,6 +1257,47 @@ private struct OnboardingChecklistCardModifier: ViewModifier {
         self?.updateButton()
       }
       .store(in: &cancellables)
+    }
+
+    private func confirmExecution() {
+      guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+        statusItem.isVisible, let button = statusItem.button,
+        !button.isHiddenOrHasHiddenAncestor, button.window?.isVisible == true
+      else { return }
+
+      if button.layer == nil && !button.wantsLayer {
+        button.wantsLayer = true
+        temporarilyLayerBacked = true
+      }
+      guard let layer = button.layer else {
+        if temporarilyLayerBacked { button.wantsLayer = false }
+        temporarilyLayerBacked = false
+        return
+      }
+      pulseGeneration &+= 1
+      let generation = pulseGeneration
+      // Explicit animations leave AppKit's original opacity and transform untouched.
+      let flash = CAKeyframeAnimation(keyPath: "opacity")
+      flash.values = [layer.opacity, layer.opacity * 0.68, layer.opacity]
+      flash.duration = 0.18
+      let scale = CAKeyframeAnimation(keyPath: "transform")
+      let resting = NSValue(caTransform3D: layer.transform)
+      let enlarged = NSValue(caTransform3D: layer.centeredScaleTransform(1.08))
+      scale.values = [resting, enlarged, resting]
+      scale.duration = flash.duration
+      CATransaction.begin()
+      CATransaction.setCompletionBlock { [weak self, weak button] in
+        Task { @MainActor in
+          guard let self, self.pulseGeneration == generation, self.temporarilyLayerBacked else {
+            return
+          }
+          button?.wantsLayer = false
+          self.temporarilyLayerBacked = false
+        }
+      }
+      layer.add(flash, forKey: "executionFlash")
+      layer.add(scale, forKey: "executionScale")
+      CATransaction.commit()
     }
 
     private func updateButton() {

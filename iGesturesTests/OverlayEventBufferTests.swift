@@ -24,6 +24,47 @@ final class OverlayEventBufferTests: XCTestCase {
     XCTAssertEqual(ribbon.headPoint, points.last)
   }
 
+  func testRibbonVelocityChangesWidthWithinBoundsWithoutMovingTheHead() {
+    let points = (0...80).map { CGPoint(x: $0 * 2, y: 0) }
+    let baseline = LuminousTrailGeometry.buildRibbon(from: points, maxRadius: 2.8)
+    for (speed, scale): (CGFloat, CGFloat) in [(0, 1.06), (1_400, 0.84), (10_000, 0.84)] {
+      let ribbon = LuminousTrailGeometry.buildRibbon(
+        from: points, maxRadius: 2.8, velocities: Array(repeating: speed, count: points.count))
+      XCTAssertEqual(ribbon.headPoint, baseline.headPoint)
+      let ratio =
+        ribbon.bodyPath.boundingBoxOfPath.height / baseline.bodyPath.boundingBoxOfPath.height
+      XCTAssertEqual(ratio, scale, accuracy: 0.001)
+    }
+  }
+
+  func testRibbonIgnoresIncompleteAndNonFiniteVelocityData() {
+    let points = [CGPoint.zero, CGPoint(x: 20, y: 0), CGPoint(x: 20, y: 12)]
+    let baseline = LuminousTrailGeometry.buildRibbon(from: points, maxRadius: 2.8)
+    for velocities: [CGFloat] in [[100], [.nan, .infinity, -.infinity]] {
+      let ribbon = LuminousTrailGeometry.buildRibbon(
+        from: points, maxRadius: 2.8, velocities: velocities)
+      XCTAssertEqual(ribbon.bodyPath.boundingBoxOfPath, baseline.bodyPath.boundingBoxOfPath)
+      XCTAssertEqual(ribbon.headPoint, points.last)
+    }
+  }
+
+  func testReleaseCenterlinePreservesBacktrackAndDampedCorner() {
+    let points = [0, 2, 4, 6, 8, 6, 4, 2].map { CGPoint(x: $0, y: 0) }
+    let centerline = LuminousTrailGeometry.centerline(from: points)
+    XCTAssertEqual(centerline.currentPoint, points.last)
+    XCTAssertEqual(centerline.boundingBoxOfPath.maxX, 8)
+    XCTAssertTrue(LuminousTrailGeometry.centerline(from: []).isEmpty)
+
+    let corner = (0..<260).map { CGPoint(x: 2 * $0, y: $0 == 120 ? 36 : 0) }
+    for length in [240, 241, 260] {
+      let ribbon = LuminousTrailGeometry.buildRibbon(
+        from: Array(corner.prefix(length)), maxRadius: 2.8,
+        velocities: (0..<length).map { $0.isMultiple(of: 2) ? 0 : 2_000 })
+      XCTAssertTrue(ribbon.corePath.contains(CGPoint(x: 240, y: 22), using: .winding))
+      XCTAssertEqual(ribbon.headPoint, corner[length - 1])
+    }
+  }
+
   func testPointsAreCoalescedUntilDisplayDrain() {
     let buffer = OverlayEventBuffer()
     buffer.show(at: point(0, 0))
