@@ -74,6 +74,7 @@ final class GestureDiagnosticsState: ObservableObject {
 final class AppModel: ObservableObject {
   @Published var gestureHelpPage: GestureHelpPage = .reference
   var showGestureHelp: (() -> Void)?
+  var showPermissionDragHelper: ((PermissionSettingsPane) -> Void)?
   @Published private(set) var isPracticingGesture = false
   @Published private(set) var isEnabled = false
   @Published private(set) var isOverlayEnabled = true
@@ -531,6 +532,14 @@ final class AppModel: ObservableObject {
     permissionCoordinator.diagnostics
   }
 
+  var hasMissingPermissions: Bool {
+    permissionCoordinator.preferredMissingPane != nil
+  }
+
+  var preferredMissingPermissionPane: PermissionSettingsPane {
+    permissionCoordinator.preferredMissingPane ?? .accessibility
+  }
+
   var canInstallAvailableUpdate: Bool {
     availableUpdate != nil
   }
@@ -556,7 +565,9 @@ final class AppModel: ObservableObject {
     loginItemState != .requiresApproval
   }
 
-  func refreshPermissions() {
+  func refreshPermissions(recordDiagnostics: Bool = true) {
+    let previousDiagnostics = permissionCoordinator.diagnostics
+    let previousState = permissionState
     var refreshedState = permissionCoordinator.refresh()
     if refreshedState == .checking,
       eventTapState == .running
@@ -565,16 +576,22 @@ final class AppModel: ObservableObject {
         succeeded: true
       )
     }
+    let diagnosticsChanged =
+      previousDiagnostics != permissionCoordinator.diagnostics
     if permissionState != refreshedState {
       permissionState = refreshedState
+    } else if diagnosticsChanged {
+      objectWillChange.send()
     }
-    diagnosticLogger.record(
-      category: "permission",
-      name: "refreshed",
-      metadata: permissionDiagnosticMetadata(
-        state: refreshedState
+    if recordDiagnostics || previousState != refreshedState || diagnosticsChanged {
+      diagnosticLogger.record(
+        category: "permission",
+        name: "refreshed",
+        metadata: permissionDiagnosticMetadata(
+          state: refreshedState
+        )
       )
-    )
+    }
     if refreshedState == .checking || refreshedState == .granted {
       eventTapManager.start()
       eventTapManager.setEnabled(isEnabled && !isPracticingGesture)
@@ -590,6 +607,9 @@ final class AppModel: ObservableObject {
       metadata: ["scope": "all"]
     )
     permissionState = permissionCoordinator.requestAccess()
+    if let missingPane = permissionCoordinator.preferredMissingPane {
+      showPermissionDragHelper?(missingPane)
+    }
   }
 
   func requestAccessibilityAccess() {
@@ -600,6 +620,9 @@ final class AppModel: ObservableObject {
     )
     permissionState =
       permissionCoordinator.requestAccessibilityAccess()
+    if !permissionCoordinator.diagnostics.accessibilityTrusted {
+      showPermissionDragHelper?(.accessibility)
+    }
   }
 
   func requestListenEventAccess() {
@@ -610,6 +633,9 @@ final class AppModel: ObservableObject {
     )
     permissionState =
       permissionCoordinator.requestListenEventAccess()
+    if !permissionCoordinator.diagnostics.listenEventAccess {
+      showPermissionDragHelper?(.inputMonitoring)
+    }
   }
 
   func requestPostEventAccess() {
@@ -620,6 +646,30 @@ final class AppModel: ObservableObject {
     )
     permissionState =
       permissionCoordinator.requestPostEventAccess()
+    if !permissionCoordinator.diagnostics.postEventAccess {
+      showPermissionDragHelper?(.accessibility)
+    }
+  }
+
+  func openPermissionSettings(
+    _ pane: PermissionSettingsPane,
+    showDragHelper: Bool = true
+  ) {
+    diagnosticLogger.record(
+      category: "permission",
+      name: "settings_opened",
+      metadata: [
+        "pane": pane == .accessibility ? "accessibility" : "input_monitoring"
+      ]
+    )
+    _ = permissionCoordinator.openSystemSettings(for: pane)
+    if showDragHelper {
+      showPermissionDragHelper?(pane)
+    }
+  }
+
+  func revealApplicationInFinder() {
+    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
   }
 
   func requestPermissionsSettings() {

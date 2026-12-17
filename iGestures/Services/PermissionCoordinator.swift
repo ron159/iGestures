@@ -28,21 +28,48 @@ public struct PermissionDiagnostics: Equatable, Sendable {
   }
 }
 
+public enum PermissionSettingsPane: Equatable, Hashable, CaseIterable, Sendable {
+  case accessibility
+  case inputMonitoring
+
+  public var settingsURL: URL {
+    switch self {
+    case .accessibility:
+      URL(
+        string:
+          "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+      )!
+    case .inputMonitoring:
+      URL(
+        string:
+          "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+      )!
+    }
+  }
+}
+
 @MainActor
 public protocol PermissionProviding {
   func diagnostics(promptForAccessibility: Bool) -> PermissionDiagnostics
   func requestListenEventAccess() -> Bool
   func requestPostEventAccess() -> Bool
+  func openAccessibilitySettings() -> Bool
   func openInputMonitoringSettings() -> Bool
+}
+
+extension PermissionProviding {
+  public func openSystemSettings(for pane: PermissionSettingsPane) -> Bool {
+    switch pane {
+    case .accessibility:
+      openAccessibilitySettings()
+    case .inputMonitoring:
+      openInputMonitoringSettings()
+    }
+  }
 }
 
 @MainActor
 public struct SystemPermissionProvider: PermissionProviding {
-  private static let inputMonitoringSettingsURL = URL(
-    string:
-      "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
-  )!
-
   public init() {}
 
   public func diagnostics(
@@ -74,8 +101,12 @@ public struct SystemPermissionProvider: PermissionProviding {
     CGRequestPostEventAccess()
   }
 
+  public func openAccessibilitySettings() -> Bool {
+    NSWorkspace.shared.open(PermissionSettingsPane.accessibility.settingsURL)
+  }
+
   public func openInputMonitoringSettings() -> Bool {
-    NSWorkspace.shared.open(Self.inputMonitoringSettingsURL)
+    NSWorkspace.shared.open(PermissionSettingsPane.inputMonitoring.settingsURL)
   }
 }
 
@@ -106,6 +137,21 @@ public final class PermissionCoordinator {
     return state
   }
 
+  public var preferredMissingPane: PermissionSettingsPane? {
+    if !diagnostics.accessibilityTrusted || !diagnostics.postEventAccess {
+      return .accessibility
+    }
+    if !diagnostics.listenEventAccess {
+      return .inputMonitoring
+    }
+    return nil
+  }
+
+  @discardableResult
+  public func openSystemSettings(for pane: PermissionSettingsPane) -> Bool {
+    provider.openSystemSettings(for: pane)
+  }
+
   @discardableResult
   public func requestAccess() -> PermissionState {
     hasRequestedAccess = true
@@ -121,10 +167,9 @@ public final class PermissionCoordinator {
       listenEventAccess: listenEventAccess,
       postEventAccess: postEventAccess
     )
-    openInputMonitoringSettingsIfNeeded(
-      listenEventAccess: listenEventAccess,
-      postEventAccess: postEventAccess
-    )
+    if let missingPane = preferredMissingPane {
+      _ = provider.openSystemSettings(for: missingPane)
+    }
     state = .checking
     return state
   }
@@ -133,6 +178,9 @@ public final class PermissionCoordinator {
   public func requestAccessibilityAccess() -> PermissionState {
     hasRequestedAccess = true
     diagnostics = provider.diagnostics(promptForAccessibility: true)
+    if !diagnostics.accessibilityTrusted {
+      _ = provider.openAccessibilitySettings()
+    }
     state = .checking
     return state
   }
@@ -169,7 +217,7 @@ public final class PermissionCoordinator {
       postEventAccess: postEventAccess
     )
     if !postEventAccess {
-      _ = provider.openInputMonitoringSettings()
+      _ = provider.openAccessibilitySettings()
     }
     state = .checking
     return state
@@ -185,13 +233,5 @@ public final class PermissionCoordinator {
     diagnostics.accessibilityTrusted
       && diagnostics.listenEventAccess
       && diagnostics.postEventAccess
-  }
-
-  private func openInputMonitoringSettingsIfNeeded(
-    listenEventAccess: Bool,
-    postEventAccess: Bool
-  ) {
-    guard !listenEventAccess || !postEventAccess else { return }
-    _ = provider.openInputMonitoringSettings()
   }
 }

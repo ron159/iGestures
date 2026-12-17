@@ -1700,6 +1700,14 @@ struct PermissionsSettingsView: View {
         )
       }
 
+      if missingPermissionCount > 0
+        || model.eventTapState == .failedToCreateTap
+      {
+        Section(String(localized: "Quick Drag Setup")) {
+          PermissionDragQuickCard(model: model, showsContainer: false)
+        }
+      }
+
       Section(String(localized: "Required Permissions")) {
         permissionRow(
           title: String(localized: "Read Mouse Input"),
@@ -1747,8 +1755,16 @@ struct PermissionsSettingsView: View {
           .foregroundStyle(.orange)
         }
 
-        Button(String(localized: "Check Again")) {
-          model.refreshPermissions()
+        HStack(spacing: 8) {
+          Button(String(localized: "Check Again")) {
+            model.refreshPermissions()
+          }
+          Button(String(localized: "Open Floating Drag Guide")) {
+            model.openPermissionSettings(
+              model.preferredMissingPermissionPane,
+              showDragHelper: true
+            )
+          }
         }
 
         Text(

@@ -139,12 +139,22 @@ private final class SettingsWindowController:
   private var windowController: NSWindowController?
   private var helpWindowController: NSWindowController?
   private var onboardingWindowController: NSWindowController?
+  private var permissionDragHelperWindowController: NSWindowController?
+  private let permissionDragHelperState = PermissionDragHelperState()
+  private var permissionDragTrackingTask: Task<Void, Never>?
   private var cancellables: Set<AnyCancellable> = []
+
+  deinit {
+    permissionDragTrackingTask?.cancel()
+  }
 
   init(model: AppModel) {
     self.model = model
     super.init()
     model.showGestureHelp = { [weak self] in self?.showGestureHelp() }
+    model.showPermissionDragHelper = { [weak self] pane in
+      self?.showPermissionDragHelper(for: pane)
+    }
     model.$isOnboardingPresented
       .removeDuplicates()
       .receive(on: RunLoop.main)
@@ -203,6 +213,155 @@ private final class SettingsWindowController:
       model.isOnboardingPresented
     {
       model.finishOnboarding()
+    }
+    if notification.object as? NSWindow
+      === permissionDragHelperWindowController?.window
+    {
+      permissionDragHelperState.isPresented = false
+    }
+  }
+
+  func showPermissionDragHelper(for pane: PermissionSettingsPane) {
+    permissionDragHelperState.activePane = pane
+    permissionDragHelperState.autoCloseOnGrant = model.hasMissingPermissions
+    permissionDragHelperState.isPresented = true
+
+    if permissionDragHelperWindowController == nil {
+      let panel = PermissionDragBarPanelFactory.makePanel(
+        model: model,
+        state: permissionDragHelperState,
+        onClose: { [weak self] in
+          self?.closePermissionDragHelper()
+        }
+      )
+      panel.delegate = self
+      permissionDragHelperWindowController = NSWindowController(window: panel)
+    }
+
+    if let panel = permissionDragHelperWindowController?.window {
+      applyAppearance(to: panel)
+      if let settingsFrame = SystemSettingsWindowLocator.currentWindowFrame() {
+        dockPermissionDragHelper(panel, to: settingsFrame)
+        panel.orderFrontRegardless()
+      }
+    }
+
+    startPermissionDragTracking()
+  }
+
+  func closePermissionDragHelper() {
+    permissionDragTrackingTask?.cancel()
+    permissionDragTrackingTask = nil
+    permissionDragHelperState.isPresented = false
+    permissionDragHelperState.isDraggingIcon = false
+    permissionDragHelperWindowController?.window?.orderOut(nil)
+  }
+
+  private func startPermissionDragTracking() {
+    permissionDragTrackingTask?.cancel()
+    permissionDragTrackingTask = Task { @MainActor [weak self] in
+      let openedAt = ContinuousClock.now
+      var hasSeenSystemSettings = false
+      var missingWindowStreak = 0
+
+      while !Task.isCancelled {
+        guard let self,
+          self.permissionDragHelperState.isPresented,
+          let panel = self.permissionDragHelperWindowController?.window
+        else {
+          return
+        }
+
+        self.applyAppearance(to: panel)
+
+        if let settingsFrame = SystemSettingsWindowLocator.currentWindowFrame() {
+          hasSeenSystemSettings = true
+          missingWindowStreak = 0
+          self.dockPermissionDragHelper(panel, to: settingsFrame)
+
+          let frontmostBundleID =
+            NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+          let ownBundleID = Bundle.main.bundleIdentifier
+          let withinLaunchGrace =
+            (ContinuousClock.now - openedAt) < .milliseconds(1_500)
+          let shouldBeVisible =
+            self.permissionDragHelperState.isDraggingIcon
+            || frontmostBundleID
+              == SystemSettingsWindowLocator.bundleIdentifier
+            || frontmostBundleID == ownBundleID
+            || withinLaunchGrace
+
+          if shouldBeVisible {
+            if !panel.isVisible {
+              panel.orderFrontRegardless()
+            }
+          } else if panel.isVisible {
+            panel.orderOut(nil)
+          }
+        } else if hasSeenSystemSettings {
+          missingWindowStreak += 1
+          if missingWindowStreak >= 4 {
+            self.closePermissionDragHelper()
+            return
+          }
+        } else if (ContinuousClock.now - openedAt) >= .milliseconds(700) {
+          if let screen = NSScreen.main ?? NSScreen.screens.first {
+            let fallback = SystemSettingsDockGeometry.fallbackBarFrame(
+              in: screen.visibleFrame
+            )
+            self.applyFrameIfNeeded(fallback, to: panel)
+          }
+          if !panel.isVisible {
+            panel.orderFrontRegardless()
+          }
+        }
+
+        try? await Task.sleep(for: .milliseconds(60))
+      }
+    }
+  }
+
+  private func dockPermissionDragHelper(
+    _ window: NSWindow,
+    to settingsFrame: NSRect
+  ) {
+    let center = NSPoint(x: settingsFrame.midX, y: settingsFrame.midY)
+    let screen =
+      NSScreen.screens.first(where: { $0.frame.contains(center) })
+      ?? NSScreen.main
+      ?? NSScreen.screens.first
+    guard let visibleFrame = screen?.visibleFrame else { return }
+
+    let (targetFrame, placement) = SystemSettingsDockGeometry.dockedBarFrame(
+      around: settingsFrame,
+      in: visibleFrame
+    )
+    if permissionDragHelperState.dockPlacement != placement {
+      permissionDragHelperState.dockPlacement = placement
+    }
+    applyFrameIfNeeded(targetFrame, to: window)
+  }
+
+  private func applyFrameIfNeeded(_ target: NSRect, to window: NSWindow) {
+    let current = window.frame
+    let delta =
+      abs(current.origin.x - target.origin.x)
+      + abs(current.origin.y - target.origin.y)
+      + abs(current.size.width - target.size.width)
+      + abs(current.size.height - target.size.height)
+    if delta > 0.5 {
+      window.setFrame(target, display: true)
+    }
+  }
+
+  private func applyAppearance(to window: NSWindow) {
+    switch model.interfaceAppearance {
+    case .system:
+      window.appearance = nil
+    case .light:
+      window.appearance = NSAppearance(named: .aqua)
+    case .dark:
+      window.appearance = NSAppearance(named: .darkAqua)
     }
   }
 
@@ -642,7 +801,7 @@ private struct OnboardingView: View {
   }
 
   private var permissionStep: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    VStack(alignment: .leading, spacing: 12) {
       Label(
         String(localized: "Required Permissions"),
         systemImage: "hand.raised.fill"
@@ -657,19 +816,22 @@ private struct OnboardingView: View {
         )
       )
 
-      Text(
-        String(
-          localized:
-            "macOS shows the required permission prompts only after you choose Grant Access."
-        )
-      )
-      .foregroundStyle(.secondary)
-
       HStack {
-        Button(String(localized: "Grant Access")) {
-          model.requestAccess()
+        Button(
+          model.canRequestAccess
+            ? String(localized: "Grant Access")
+            : String(localized: "Open System Settings")
+        ) {
+          if model.canRequestAccess {
+            model.requestAccess()
+          } else {
+            model.openPermissionSettings(
+              model.preferredMissingPermissionPane,
+              showDragHelper: true
+            )
+          }
         }
-        .disabled(!model.canRequestAccess)
+        .disabled(!model.hasMissingPermissions)
         Text(model.permissionStatusText)
           .foregroundStyle(.secondary)
       }
@@ -692,6 +854,10 @@ private struct OnboardingView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
       }
       .modifier(OnboardingChecklistCardModifier())
+
+      if model.hasMissingPermissions {
+        PermissionDragQuickCard(model: model, compact: true)
+      }
     }
   }
 

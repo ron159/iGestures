@@ -821,26 +821,6 @@
         }
       }
     },
-    "Gesture recognition is disabled.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "手势识别已停用。"
-          }
-        }
-      }
-    },
-    "Gesture recognition is enabled.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "手势识别已启用。"
-          }
-        }
-      }
-    },
     "Gesture recognition is starting.": {
       "localizations": {
         "zh-Hans": {
@@ -7557,6 +7537,246 @@
           "stringUnit": {
             "state": "translated",
             "value": "将会执行：%@"
+          }
+        }
+      }
+    },
+    "Drag Icon to Grant Permission": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动图标授予权限"
+          }
+        }
+      }
+    },
+    "Drag the iGestures icon straight into the Accessibility or Input Monitoring list in System Settings.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将 iGestures 图标直接拖入“系统设置”的“辅助功能”或“输入监控”列表中。"
+          }
+        }
+      }
+    },
+    "Drag this icon directly into macOS System Settings to add iGestures.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将此图标直接拖入 macOS“系统设置”即可添加 iGestures。"
+          }
+        }
+      }
+    },
+    "Drag this icon into the Accessibility list in System Settings.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将此图标拖入“系统设置”的“辅助功能”列表中。"
+          }
+        }
+      }
+    },
+    "Drag this icon into the Input Monitoring list in System Settings.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将此图标拖入“系统设置”的“输入监控”列表中。"
+          }
+        }
+      }
+    },
+    "Draggable %@ application icon. Drag into System Settings to grant permission.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "可拖动的 %@ 应用图标。拖入“系统设置”以授予权限。"
+          }
+        }
+      }
+    },
+    "Grant Permission": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "授予权限"
+          }
+        }
+      }
+    },
+    "If iGestures is already listed, toggle it off and back on or drag the icon in again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "如果列表中已有 iGestures，可先关闭再重新开启，或再次拖入图标。"
+          }
+        }
+      }
+    },
+    "Input Monitoring": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入监控"
+          }
+        }
+      }
+    },
+    "Open Accessibility": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开辅助功能"
+          }
+        }
+      }
+    },
+    "Open Floating Drag Guide": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开悬浮拖动引导"
+          }
+        }
+      }
+    },
+    "Open Input Monitoring": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开输入监控"
+          }
+        }
+      }
+    },
+    "Permissions Ready": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限已就绪"
+          }
+        }
+      }
+    },
+    "Quick Drag Setup": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快速拖动授权"
+          }
+        }
+      }
+    },
+    "Show in Finder": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在访达中显示"
+          }
+        }
+      }
+    },
+    "System Settings Pane": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统设置面板"
+          }
+        }
+      }
+    },
+    "This guide stays beside System Settings so you can drag iGestures directly into the list.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此引导窗会悬浮在“系统设置”旁，方便你直接将 iGestures 图标拖入列表。"
+          }
+        }
+      }
+    },
+    "Drag icon up into Accessibility": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动图标到上方「辅助功能」列表"
+          }
+        }
+      }
+    },
+    "Drag icon down into Accessibility": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动图标到下方「辅助功能」列表"
+          }
+        }
+      }
+    },
+    "Drag icon up into Input Monitoring": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动图标到上方「输入监控」列表"
+          }
+        }
+      }
+    },
+    "Drag icon down into Input Monitoring": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动图标到下方「输入监控」列表"
+          }
+        }
+      }
+    },
+    "Drop directly into the System Settings list; re-drop if already listed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直接拖入系统设置列表松开；已有条目可再次拖入更新。"
+          }
+        }
+      }
+    },
+    "All permissions granted — drag again if refreshed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限已全部授予；若刚重新编译，可再次拖入刷新。"
+          }
+        }
+      }
+    },
+    "Close": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关闭"
           }
         }
       }

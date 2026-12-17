@@ -72,6 +72,7 @@
 		A20000000000000000000052 /* GestureAssistanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000052 /* GestureAssistanceTests.swift */; };
 		A20000000000000000000054 /* SettingsWindowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000054 /* SettingsWindowTests.swift */; };
 		A20000000000000000000053 /* LiquidGlassSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000053 /* LiquidGlassSupport.swift */; };
+		A20000000000000000000055 /* PermissionDragHelperView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A21000000000000000000055 /* PermissionDragHelperView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -154,6 +155,7 @@
 		A21000000000000000000052 /* GestureAssistanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GestureAssistanceTests.swift; sourceTree = "<group>"; };
 		A21000000000000000000054 /* SettingsWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsWindowTests.swift; sourceTree = "<group>"; };
 		A21000000000000000000053 /* LiquidGlassSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiquidGlassSupport.swift; sourceTree = "<group>"; };
+		A21000000000000000000055 /* PermissionDragHelperView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PermissionDragHelperView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -362,6 +364,7 @@
 				A21000000000000000000025 /* GesturesSettingsView.swift */,
 				A21000000000000000000022 /* KeyboardShortcutFormatter.swift */,
 				A21000000000000000000053 /* LiquidGlassSupport.swift */,
+				A21000000000000000000055 /* PermissionDragHelperView.swift */,
 				A21000000000000000000024 /* SettingsRootView.swift */,
 				A21000000000000000000034 /* ScriptLibraryView.swift */,
 				A21000000000000000000023 /* ShortcutRecorderView.swift */,
@@ -503,6 +506,7 @@
 				A2000000000000000000001F /* KeyboardShortcutFormatter.swift in Sources */,
 				A20000000000000000000020 /* ShortcutRecorderView.swift in Sources */,
 				A20000000000000000000053 /* LiquidGlassSupport.swift in Sources */,
+				A20000000000000000000055 /* PermissionDragHelperView.swift in Sources */,
 				A20000000000000000000021 /* SettingsRootView.swift in Sources */,
 				A20000000000000000000022 /* GesturesSettingsView.swift in Sources */,
 				A20000000000000000000023 /* GestureRecorderSheet.swift in Sources */,

@@ -1,3 +1,4 @@
+import AppKit
 import XCTest
 
 @testable import iGestures
@@ -12,6 +13,7 @@ final class PermissionCoordinatorTests: XCTestCase {
 
     XCTAssertEqual(coordinator.refresh(), .needsUserAction)
     XCTAssertEqual(provider.promptValues, [false])
+    XCTAssertEqual(coordinator.preferredMissingPane, .accessibility)
   }
 
   func testPermissionPromptIsOnlyExplicitlyRequested() {
@@ -24,16 +26,40 @@ final class PermissionCoordinatorTests: XCTestCase {
     XCTAssertEqual(provider.promptValues, [true])
     XCTAssertEqual(provider.listenRequestCount, 1)
     XCTAssertEqual(provider.postRequestCount, 1)
-    XCTAssertEqual(provider.inputMonitoringSettingsOpenCount, 1)
+    XCTAssertEqual(provider.accessibilitySettingsOpenCount, 1)
+    XCTAssertEqual(provider.inputMonitoringSettingsOpenCount, 0)
     XCTAssertEqual(coordinator.refresh(), .denied)
     XCTAssertEqual(provider.promptValues, [true, false])
   }
 
-  func testEachEventPermissionCanBeRequestedDirectly() {
+  func testRequestAccessOpensInputMonitoringWhenOnlyListenEventIsMissing() {
+    let provider = PermissionProviderStub(
+      diagnostics: PermissionDiagnostics(
+        accessibilityTrusted: true,
+        listenEventAccess: false,
+        postEventAccess: true
+      )
+    )
+    let coordinator = PermissionCoordinator(provider: provider)
+
+    XCTAssertEqual(coordinator.requestAccess(), .checking)
+    XCTAssertEqual(coordinator.preferredMissingPane, .inputMonitoring)
+    XCTAssertEqual(provider.accessibilitySettingsOpenCount, 0)
+    XCTAssertEqual(provider.inputMonitoringSettingsOpenCount, 1)
+  }
+
+  func testEachPermissionOpensItsMatchingSystemSettingsPane() {
     let provider = PermissionProviderStub(
       diagnostics: deniedDiagnostics
     )
     let coordinator = PermissionCoordinator(provider: provider)
+
+    XCTAssertEqual(
+      coordinator.requestAccessibilityAccess(),
+      .checking
+    )
+    XCTAssertEqual(provider.accessibilitySettingsOpenCount, 1)
+    XCTAssertEqual(provider.inputMonitoringSettingsOpenCount, 0)
 
     XCTAssertEqual(
       coordinator.requestListenEventAccess(),
@@ -41,6 +67,7 @@ final class PermissionCoordinatorTests: XCTestCase {
     )
     XCTAssertEqual(provider.listenRequestCount, 1)
     XCTAssertEqual(provider.postRequestCount, 0)
+    XCTAssertEqual(provider.accessibilitySettingsOpenCount, 1)
     XCTAssertEqual(provider.inputMonitoringSettingsOpenCount, 1)
 
     XCTAssertEqual(
@@ -49,7 +76,29 @@ final class PermissionCoordinatorTests: XCTestCase {
     )
     XCTAssertEqual(provider.listenRequestCount, 1)
     XCTAssertEqual(provider.postRequestCount, 1)
-    XCTAssertEqual(provider.inputMonitoringSettingsOpenCount, 2)
+    XCTAssertEqual(provider.accessibilitySettingsOpenCount, 2)
+    XCTAssertEqual(provider.inputMonitoringSettingsOpenCount, 1)
+  }
+
+  func testExplicitSystemSettingsPaneOpeningAndURLs() {
+    let provider = PermissionProviderStub(
+      diagnostics: deniedDiagnostics
+    )
+    let coordinator = PermissionCoordinator(provider: provider)
+
+    XCTAssertEqual(
+      PermissionSettingsPane.accessibility.settingsURL.absoluteString,
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    )
+    XCTAssertEqual(
+      PermissionSettingsPane.inputMonitoring.settingsURL.absoluteString,
+      "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+    )
+
+    XCTAssertTrue(coordinator.openSystemSettings(for: .accessibility))
+    XCTAssertTrue(coordinator.openSystemSettings(for: .inputMonitoring))
+    XCTAssertEqual(provider.accessibilitySettingsOpenCount, 1)
+    XCTAssertEqual(provider.inputMonitoringSettingsOpenCount, 1)
   }
 
   func testGrantedEventPermissionsDoNotOpenSystemSettings() {
@@ -59,8 +108,10 @@ final class PermissionCoordinatorTests: XCTestCase {
     let coordinator = PermissionCoordinator(provider: provider)
 
     XCTAssertEqual(coordinator.requestAccess(), .checking)
+    XCTAssertNil(coordinator.preferredMissingPane)
     XCTAssertEqual(provider.listenRequestCount, 0)
     XCTAssertEqual(provider.postRequestCount, 0)
+    XCTAssertEqual(provider.accessibilitySettingsOpenCount, 0)
     XCTAssertEqual(provider.inputMonitoringSettingsOpenCount, 0)
   }
 
@@ -90,6 +141,58 @@ final class PermissionCoordinatorTests: XCTestCase {
     )
   }
 
+  func testDraggableAppIconProvidesFileURLAndSupportsBackgroundDrag() throws {
+    let bundleURL = URL(fileURLWithPath: "/Applications/iGestures.app")
+    let icon = NSImage(size: NSSize(width: 64, height: 64))
+    let payload = AppBundleDragPayload(
+      bundleURL: bundleURL,
+      displayName: bundleURL.lastPathComponent,
+      iconImage: icon
+    )
+    let view = DraggableAppIconNSView(payload: payload)
+    view.frame = NSRect(x: 0, y: 0, width: 64, height: 64)
+
+    XCTAssertTrue(view.acceptsFirstMouse(for: nil))
+    let item = view.makeDraggingItem()
+    let writtenURL = try XCTUnwrap(item.item as? URL)
+    XCTAssertEqual(writtenURL, bundleURL)
+    XCTAssertEqual(item.draggingFrame, NSRect(x: 0, y: 0, width: 64, height: 64))
+  }
+
+  func testSystemSettingsDockGeometryAttachesToBottomAndFlipsToTop() {
+    let primaryHeight: CGFloat = 1_080
+    let converted = SystemSettingsDockGeometry.appKitFrame(
+      fromCGWindowBounds: CGRect(x: 300, y: 120, width: 715, height: 600),
+      primaryScreenHeight: primaryHeight
+    )
+    XCTAssertEqual(converted, NSRect(x: 300, y: 360, width: 715, height: 600))
+
+    let visibleScreen = NSRect(x: 0, y: 40, width: 1_920, height: 1_010)
+    let bottomDock = SystemSettingsDockGeometry.dockedBarFrame(
+      around: converted,
+      in: visibleScreen
+    )
+    XCTAssertEqual(bottomDock.placement, .bottom)
+    XCTAssertEqual(bottomDock.frame.height, SystemSettingsDockGeometry.barHeight)
+    XCTAssertEqual(
+      bottomDock.frame.maxY,
+      converted.minY - SystemSettingsDockGeometry.edgeGap
+    )
+    XCTAssertEqual(bottomDock.frame.midX, converted.midX, accuracy: 0.5)
+
+    // When System Settings sits flush against the bottom edge, dock neatly on top instead.
+    let lowSettings = NSRect(x: 300, y: 50, width: 715, height: 600)
+    let topDock = SystemSettingsDockGeometry.dockedBarFrame(
+      around: lowSettings,
+      in: visibleScreen
+    )
+    XCTAssertEqual(topDock.placement, .top)
+    XCTAssertEqual(
+      topDock.frame.minY,
+      lowSettings.maxY + SystemSettingsDockGeometry.edgeGap
+    )
+  }
+
   private var deniedDiagnostics: PermissionDiagnostics {
     PermissionDiagnostics(
       accessibilityTrusted: false,
@@ -113,6 +216,7 @@ private final class PermissionProviderStub: PermissionProviding {
   private(set) var promptValues: [Bool] = []
   private(set) var listenRequestCount = 0
   private(set) var postRequestCount = 0
+  private(set) var accessibilitySettingsOpenCount = 0
   private(set) var inputMonitoringSettingsOpenCount = 0
 
   init(diagnostics: PermissionDiagnostics) {
@@ -134,6 +238,11 @@ private final class PermissionProviderStub: PermissionProviding {
   func requestPostEventAccess() -> Bool {
     postRequestCount += 1
     return value.postEventAccess
+  }
+
+  func openAccessibilitySettings() -> Bool {
+    accessibilitySettingsOpenCount += 1
+    return true
   }
 
   func openInputMonitoringSettings() -> Bool {

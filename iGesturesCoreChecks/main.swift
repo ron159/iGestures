@@ -489,7 +489,8 @@ private final class CoreChecks {
         && provider.promptValues == [false, true]
         && provider.listenRequestCount == 1
         && provider.postRequestCount == 1
-        && provider.inputMonitoringSettingsOpenCount == 1,
+        && provider.accessibilitySettingsOpenCount == 1
+        && provider.inputMonitoringSettingsOpenCount == 0,
       "permission prompt was not explicitly requested"
     )
     check(
@@ -998,6 +999,7 @@ private final class PermissionProviderCheckStub: PermissionProviding {
   private(set) var promptValues: [Bool] = []
   private(set) var listenRequestCount = 0
   private(set) var postRequestCount = 0
+  private(set) var accessibilitySettingsOpenCount = 0
   private(set) var inputMonitoringSettingsOpenCount = 0
 
   init(value: PermissionDiagnostics) {
@@ -1019,6 +1021,11 @@ private final class PermissionProviderCheckStub: PermissionProviding {
   func requestPostEventAccess() -> Bool {
     postRequestCount += 1
     return value.postEventAccess
+  }
+
+  func openAccessibilitySettings() -> Bool {
+    accessibilitySettingsOpenCount += 1
+    return true
   }
 
   func openInputMonitoringSettings() -> Bool {
