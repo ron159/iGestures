@@ -323,12 +323,17 @@ public actor ScriptLibraryStore {
       items = try decodeAndValidate(readData(at: fileURL))
       return items
     } catch {
-      guard fileManager.fileExists(atPath: backupURL.path) else {
-        throw normalize(error)
+      switch normalize(error) {
+      case .unsupportedSchema, .fileTooLarge, .fileSystemFailure:
+        throw error
+      default:
+        guard fileManager.fileExists(atPath: backupURL.path) else { throw error }
       }
       do {
         let backupData = try readData(at: backupURL)
         let recovered = try decodeAndValidate(backupData)
+        try fileManager.copyItem(
+          at: fileURL, to: fileURL.appendingPathExtension("damaged-\(UUID().uuidString)"))
         try backupData.write(to: fileURL, options: .atomic)
         items = recovered
         return recovered
@@ -349,6 +354,7 @@ public actor ScriptLibraryStore {
 
     if fileManager.fileExists(atPath: fileURL.path) {
       let existingData = try readData(at: fileURL)
+      _ = try decodeAndValidate(existingData)
       try existingData.write(to: backupURL, options: .atomic)
     }
     try data.write(to: fileURL, options: .atomic)
@@ -444,6 +450,11 @@ public actor ScriptLibraryStore {
     } catch let error as ScriptLibraryStoreError {
       throw error
     } catch {
+      if let header = try? JSONDecoder().decode(StoredSchemaHeader.self, from: data),
+        header.schemaVersion != Database.currentSchemaVersion
+      {
+        throw ScriptLibraryStoreError.unsupportedSchema(found: header.schemaVersion)
+      }
       throw ScriptLibraryStoreError.invalidData
     }
   }

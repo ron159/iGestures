@@ -89,6 +89,18 @@ final class GestureAssistanceTests: XCTestCase {
     XCTAssertNil(entries.first { $0.id == app.id }?.overriddenBy)
   }
 
+  func testReferenceRequiresTheSameWinnerForEveryTemplate() throws {
+    var global = try mapping("Global")
+    let first = try mapping("Right", scope: .only([safari]))
+    let second = try mapping("Up", angle: .pi / 2, scope: .only([safari]))
+    global.templates.append(contentsOf: second.templates)
+    for others in [[first], [first, second]] {
+      let entries = GestureAssistance.reference(
+        snapshot: .init(mappings: [global] + others), bundleID: safari, defaultTrigger: .right)
+      XCTAssertNil(try XCTUnwrap(entries.first { $0.id == global.id }).overriddenBy)
+    }
+  }
+
   func testReferenceFiltersDisabledAndExcludedRulesAndMarksConditions() throws {
     var disabled = try mapping("Disabled")
     disabled.isEnabled = false

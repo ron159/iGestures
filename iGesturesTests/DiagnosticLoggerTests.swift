@@ -150,6 +150,62 @@ final class DiagnosticLoggerTests: XCTestCase {
     XCTAssertLessThanOrEqual(persistedEvents.count, 3)
   }
 
+  func testBackfillPreservesOrderAndHonorsImmediateClearAndDisable() throws {
+    let directory = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let subsystem = "com.ron159.igestures.batch-tests"
+    let logger = DiagnosticLogger(
+      subsystem: subsystem, directoryURL: directory, persistenceEnabled: false)
+    let report = directory.appendingPathComponent("report.json")
+    let file = directory.appendingPathComponent("diagnostics.jsonl")
+    for index in 0..<500 {
+      logger.record(category: "test", name: "event_\(index)")
+    }
+    logger.setPersistenceEnabled(true)
+    logger.setPersistenceEnabled(true)
+    logger.record(category: "test", name: "after")
+    logger.flush()
+    XCTAssertEqual(try Data(contentsOf: file).split(separator: 10).count, 501)
+    let reader = DiagnosticLogger(
+      subsystem: subsystem, directoryURL: directory, persistenceEnabled: false)
+    try reader.exportReport(to: report, context: reportContext)
+    XCTAssertEqual(
+      try decodeReport(at: report).events.map(\.name), (0..<500).map { "event_\($0)" } + ["after"])
+    logger.setPersistenceEnabled(false)
+    logger.setPersistenceEnabled(true)
+    logger.setPersistenceEnabled(false)
+    logger.flush()
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    logger.setPersistenceEnabled(true)
+    logger.clear()
+    try logger.exportReport(to: report, context: reportContext)
+    XCTAssertTrue(try decodeReport(at: report).events.isEmpty)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+  }
+
+  func testBatchRotationMatchesIndividualWrites() throws {
+    let root = try makeTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    for enabled in [true, false] {
+      let directory = root.appendingPathComponent(String(enabled))
+      let logger = DiagnosticLogger(
+        subsystem: "rotation", directoryURL: directory, persistenceEnabled: enabled,
+        maximumFileSize: 256, maximumArchivedFiles: 2)
+      for index in 0..<12 {
+        logger.record(category: "batch", name: "event_\(index)")
+      }
+      logger.setPersistenceEnabled(true)
+      logger.flush()
+      let reader = DiagnosticLogger(
+        subsystem: "rotation", directoryURL: directory, persistenceEnabled: false,
+        maximumFileSize: 256, maximumArchivedFiles: 2)
+      let report = directory.appendingPathComponent("report.json")
+      try reader.exportReport(to: report, context: reportContext)
+      XCTAssertEqual(
+        try decodeReport(at: report).events.map(\.name), ["event_9", "event_10", "event_11"])
+    }
+  }
+
   func testExpiredLogFilesAreRemoved() throws {
     let directoryURL = try makeTemporaryDirectory()
     defer { try? FileManager.default.removeItem(at: directoryURL) }

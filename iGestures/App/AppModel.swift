@@ -106,6 +106,7 @@ final class AppModel: ObservableObject {
   @Published private(set) var isDiagnosticPersistenceEnabled = false
   @Published private(set) var diagnosticExportMessage: String?
   @Published private(set) var permissionState: PermissionState = .unknown
+  @Published private(set) var permissionSettingsError: String?
   @Published private(set) var eventTapState: EventTapManagerState = .stopped
   @Published private(set) var mappingCount = 0
   @Published private(set) var mappings: [GestureMapping] = []
@@ -121,7 +122,8 @@ final class AppModel: ObservableObject {
   @Published private(set) var loginItemError: String?
   @Published private(set) var isTransferringMappings = false
   @Published private(set) var mappingTransferMessage: String?
-  @Published private(set) var pendingImportPreview: MappingImportPreview?
+  @Published private var pendingImport: PreparedMappingImport?
+  var pendingImportPreview: MappingImportPreview? { pendingImport?.preview }
   @Published private(set) var canUndoLastImport = false
   @Published private(set) var applicationExclusions: Set<ApplicationExclusionRule> = []
   @Published private(set) var gestureApplicationGroups: [GestureApplicationGroup] = []
@@ -156,9 +158,11 @@ final class AppModel: ObservableObject {
   private var database = GestureDatabase.empty
   private var persistenceTask: Task<Void, Never>?
   private var scriptLibraryPersistenceTask: Task<Void, Never>?
+  private var mappingWriteFailed = false
+  private var scriptWriteFailed = false
   private var applicationActivationTask: Task<Void, Never>?
   private var applicationLifecycleTask: Task<Void, Never>?
-  private var pendingImportURL: URL?
+  private var isReplacingMappings = false
 
   init(
     permissionCoordinator: PermissionCoordinator? = nil,
@@ -578,6 +582,7 @@ final class AppModel: ObservableObject {
     }
     let diagnosticsChanged =
       previousDiagnostics != permissionCoordinator.diagnostics
+    if !hasMissingPermissions, permissionSettingsError != nil { permissionSettingsError = nil }
     if permissionState != refreshedState {
       permissionState = refreshedState
     } else if diagnosticsChanged {
@@ -608,7 +613,7 @@ final class AppModel: ObservableObject {
     )
     permissionState = permissionCoordinator.requestAccess()
     if let missingPane = permissionCoordinator.preferredMissingPane {
-      showPermissionDragHelper?(missingPane)
+      finishOpeningPermissionSettings(missingPane)
     }
   }
 
@@ -621,7 +626,7 @@ final class AppModel: ObservableObject {
     permissionState =
       permissionCoordinator.requestAccessibilityAccess()
     if !permissionCoordinator.diagnostics.accessibilityTrusted {
-      showPermissionDragHelper?(.accessibility)
+      finishOpeningPermissionSettings(.accessibility)
     }
   }
 
@@ -634,7 +639,7 @@ final class AppModel: ObservableObject {
     permissionState =
       permissionCoordinator.requestListenEventAccess()
     if !permissionCoordinator.diagnostics.listenEventAccess {
-      showPermissionDragHelper?(.inputMonitoring)
+      finishOpeningPermissionSettings(.inputMonitoring)
     }
   }
 
@@ -647,25 +652,40 @@ final class AppModel: ObservableObject {
     permissionState =
       permissionCoordinator.requestPostEventAccess()
     if !permissionCoordinator.diagnostics.postEventAccess {
-      showPermissionDragHelper?(.accessibility)
+      finishOpeningPermissionSettings(.accessibility)
     }
   }
 
+  @discardableResult
   func openPermissionSettings(
     _ pane: PermissionSettingsPane,
     showDragHelper: Bool = true
-  ) {
+  ) -> Bool {
+    permissionCoordinator.openSystemSettings(for: pane)
+    return finishOpeningPermissionSettings(pane, showDragHelper: showDragHelper)
+  }
+
+  @discardableResult
+  private func finishOpeningPermissionSettings(
+    _ pane: PermissionSettingsPane, showDragHelper: Bool = true
+  ) -> Bool {
+    let opened = permissionCoordinator.didOpenSettings
     diagnosticLogger.record(
+      level: opened ? .info : .warning,
       category: "permission",
-      name: "settings_opened",
+      name: opened ? "settings_opened" : "settings_open_failed",
       metadata: [
         "pane": pane == .accessibility ? "accessibility" : "input_monitoring"
       ]
     )
-    _ = permissionCoordinator.openSystemSettings(for: pane)
-    if showDragHelper {
-      showPermissionDragHelper?(pane)
+    guard opened else {
+      permissionSettingsError = String(
+        localized: "Could not open System Settings. Open Privacy & Security manually.")
+      return false
     }
+    permissionSettingsError = nil
+    if showDragHelper { showPermissionDragHelper?(pane) }
+    return true
   }
 
   func revealApplicationInFinder() {
@@ -1180,6 +1200,15 @@ final class AppModel: ObservableObject {
       )
       return false
     }
+    guard
+      !mappings.contains(where: {
+        $0.triggerButton == nil && !triggerButton.supports($0.inputVariant, device: $0.deviceScope)
+      })
+    else {
+      triggerConfigurationError = String(
+        localized: "Choose a compatible trigger for gestures using the global default first.")
+      return false
+    }
     self.triggerButton = triggerButton
     triggerConfigurationError = nil
     preferencesStore.setTriggerButton(triggerButton)
@@ -1275,8 +1304,34 @@ final class AppModel: ObservableObject {
   }
 
   func terminate() {
+    // AppKit runs a nested event loop for .terminateLater. Start it outside
+    // the main dispatch queue so queued saves can resume on the main actor.
+    RunLoop.main.perform {
+      MainActor.assumeIsolated { NSApplication.shared.terminate(nil) }
+    }
+  }
+
+  func prepareForTermination() {
     eventTapManager.stop()
-    NSApplication.shared.terminate(nil)
+    diagnosticLogger.flush()
+  }
+
+  var hasPendingWrites: Bool {
+    persistenceTask != nil || scriptLibraryPersistenceTask != nil
+  }
+
+  @discardableResult
+  func finishPendingWrites() async -> Bool {
+    // A save may be queued while either actor is still writing.
+    while hasPendingWrites {
+      let mappings = persistenceTask
+      let scripts = scriptLibraryPersistenceTask
+      await mappings?.value
+      await scripts?.value
+      if mappings == persistenceTask { persistenceTask = nil }
+      if scripts == scriptLibraryPersistenceTask { scriptLibraryPersistenceTask = nil }
+    }
+    return !mappingWriteFailed && !scriptWriteFailed
   }
 
   func finishOnboarding() {
@@ -1341,7 +1396,7 @@ final class AppModel: ObservableObject {
       mappingStoreError = String(
         localized: "Gesture storage is unavailable."
       )
-      eventTapManager.updateMappingSnapshot(.empty)
+      publishSnapshot(.empty)
       return
     }
 
@@ -1371,9 +1426,12 @@ final class AppModel: ObservableObject {
         managedApplicationBundleIdentifiers = []
         mappingCount = 0
         isLoadingMappings = false
-        mappingStoreError = String(
-          localized: "Gesture data could not be loaded."
-        )
+        if case MappingStoreError.unsupportedSchema = error {
+          mappingStoreError = String(
+            localized: "This gesture library needs a newer version of iGestures.")
+        } else {
+          mappingStoreError = String(localized: "Gesture data could not be loaded.")
+        }
         diagnosticLogger.record(
           level: .error,
           category: "storage",
@@ -1382,7 +1440,7 @@ final class AppModel: ObservableObject {
             "error_type": String(describing: type(of: error))
           ]
         )
-        eventTapManager.updateMappingSnapshot(.empty)
+        publishSnapshot(.empty)
       }
     }
   }
@@ -1410,8 +1468,21 @@ final class AppModel: ObservableObject {
     triggerConfigurationError = nil
     var library = GestureLibrary(database: database)
     let id = library.create(draft)
-    apply(library.database)
-    return id
+    return apply(library.database) ? id : nil
+  }
+
+  func saveRecording(_ draft: GestureMappingDraft, replacing id: UUID? = nil) async -> UUID? {
+    let savedID: UUID
+    if let id {
+      guard updateMapping(id: id, with: draft) else { return nil }
+      savedID = id
+    } else {
+      guard let id = createMapping(draft) else { return nil }
+      savedID = id
+    }
+    await persistenceTask?.value
+    guard !mappingWriteFailed, mappings.contains(where: { $0.id == savedID }) else { return nil }
+    return savedID
   }
 
   func setGesturePracticeActive(_ active: Bool) {
@@ -1419,7 +1490,14 @@ final class AppModel: ObservableObject {
     eventTapManager.setEnabled(isEnabled && !active)
   }
 
-  var assistanceSnapshot: CompiledMappingSnapshot { database.compiledSnapshot }
+  private(set) var assistanceSnapshot = CompiledMappingSnapshot.empty
+  private(set) var mappingRevision: UInt64 = 0
+
+  private func publishSnapshot(_ snapshot: CompiledMappingSnapshot) {
+    assistanceSnapshot = snapshot
+    mappingRevision &+= 1
+    eventTapManager.updateMappingSnapshot(snapshot)
+  }
 
   func requestMappingSettings(_ id: UUID) {
     settingsNavigationRequest = .mapping(id)
@@ -1443,10 +1521,11 @@ final class AppModel: ObservableObject {
     else { throw CocoaError(.fileWriteUnknown) }
   }
 
+  @discardableResult
   func updateMapping(
     id: UUID,
     with draft: GestureMappingDraft
-  ) {
+  ) -> Bool {
     guard
       !Self.mappingTriggerConflictsWithSecondary(
         draft.triggerButton,
@@ -1457,16 +1536,16 @@ final class AppModel: ObservableObject {
         localized:
           "This input is reserved as the secondary trigger."
       )
-      return
+      return false
     }
     guard let draft = mappingDraftSynchronizingApplicationGroup(draft) else {
       mappingStoreError = String(
         localized: "Gesture changes could not be saved."
       )
-      return
+      return false
     }
     triggerConfigurationError = nil
-    mutateLibrary {
+    return mutateLibrary {
       try $0.update(id: id, with: draft)
     }
   }
@@ -1535,7 +1614,7 @@ final class AppModel: ObservableObject {
     }
     triggerConfigurationError = nil
     mutateLibrary {
-      try $0.setTriggerButton(id: id, triggerButton)
+      try $0.setTriggerButton(id: id, triggerButton, defaultTrigger: self.triggerButton)
     }
   }
 
@@ -1729,7 +1808,7 @@ final class AppModel: ObservableObject {
 
   @discardableResult
   func runSafeNamedGestureAction(named name: String) -> Bool {
-    guard let item = database.compiledSnapshot.namedAction(named: name),
+    guard let item = assistanceSnapshot.namedAction(named: name),
       item.isEnabled,
       item.allowsAppIntent,
       item.action.isSafeForAppIntent
@@ -2103,9 +2182,12 @@ final class AppModel: ObservableObject {
         )
       } catch {
         userScriptLibrary = []
-        scriptLibraryError = String(
-          localized: "The script library could not be loaded."
-        )
+        if case ScriptLibraryStoreError.unsupportedSchema = error {
+          scriptLibraryError = String(
+            localized: "This script library needs a newer version of iGestures.")
+        } else {
+          scriptLibraryError = String(localized: "The script library could not be loaded.")
+        }
         diagnosticLogger.record(
           level: .error,
           category: "storage",
@@ -2120,6 +2202,7 @@ final class AppModel: ObservableObject {
   }
 
   func prepareMappingImport(from sourceURL: URL) {
+    guard !isTransferringMappings else { return }
     guard let mappingStore else {
       mappingStoreError = String(
         localized: "Gesture storage is unavailable."
@@ -2134,11 +2217,10 @@ final class AppModel: ObservableObject {
       await previousTask?.value
       guard let self else { return }
       do {
-        pendingImportPreview = try await mappingStore.previewImport(
-          from: sourceURL,
-          mode: .merge
-        )
-        pendingImportURL = sourceURL
+        pendingImport = try await mappingStore.prepareImport(
+          from: sourceURL, secondaryTrigger: secondaryTriggerButton)
+      } catch MappingStoreError.incompatibleTrigger {
+        mappingStoreError = Self.incompatibleTriggerMessage
       } catch {
         mappingStoreError = String(
           localized: "Gesture data could not be imported."
@@ -2149,39 +2231,38 @@ final class AppModel: ObservableObject {
   }
 
   func performPendingImport(mode: MappingImportMode) {
-    guard let mappingStore, let sourceURL = pendingImportURL else {
+    guard !isTransferringMappings, let mappingStore, let prepared = pendingImport else {
       return
     }
+    pendingImport = nil
     isTransferringMappings = true
+    isReplacingMappings = true
     let previousTask = persistenceTask
     persistenceTask = Task { @MainActor [weak self] in
       await previousTask?.value
       guard let self else { return }
+      defer {
+        isTransferringMappings = false
+        isReplacingMappings = false
+      }
       do {
-        let preview = try await mappingStore.previewImport(
-          from: sourceURL,
-          mode: mode
-        )
         let imported = try await mappingStore.importConfiguration(
-          from: sourceURL,
-          mode: mode,
+          prepared, mode: mode,
           currentSettings: preferencesStore.configurationSnapshot(
             launchAtLoginEnabled: isLaunchAtLoginEnabled
           )
         )
-        install(imported.gestureDatabase)
-        if let settings = imported.settings {
-          applyImportedSettings(settings)
-        }
-        pendingImportPreview = nil
-        pendingImportURL = nil
+        install(imported.gestureDatabase, settings: imported.settings)
+        mappingWriteFailed = false
         canUndoLastImport = true
+        let added =
+          mode == .merge ? prepared.preview.mappingsToAdd : prepared.preview.importedMappingCount
         if imported.settings == nil {
           mappingTransferMessage = String(
             format: String(
               localized: "Import complete: %d mappings added."
             ),
-            preview.mappingsToAdd
+            added
           )
         } else {
           mappingTransferMessage = String(
@@ -2189,44 +2270,63 @@ final class AppModel: ObservableObject {
               localized:
                 "Import complete: %d mappings added and app settings applied."
             ),
-            preview.mappingsToAdd
+            added
           )
         }
+      } catch MappingStoreError.importPreviewOutdated {
+        await refreshAfterImportConflict(mappingStore)
+        mappingStoreError = String(
+          localized: "The gesture library changed. Preview the import again.")
+      } catch MappingStoreError.incompatibleTrigger {
+        mappingStoreError = Self.incompatibleTriggerMessage
       } catch {
         mappingStoreError = String(
           localized: "Gesture data could not be imported."
         )
       }
-      isTransferringMappings = false
     }
   }
 
   func cancelPendingImport() {
-    pendingImportPreview = nil
-    pendingImportURL = nil
+    pendingImport = nil
+  }
+
+  private func refreshAfterImportConflict(_ store: MappingStore) async {
+    if let current = try? await store.load(), current != database {
+      install(current)
+    }
+    canUndoLastImport = await store.canUndoLastImport()
   }
 
   func undoLastImport() {
-    guard let mappingStore, canUndoLastImport else { return }
+    guard let mappingStore, canUndoLastImport, !isTransferringMappings else { return }
     isTransferringMappings = true
+    isReplacingMappings = true
+    let previousTask = persistenceTask
     persistenceTask = Task { @MainActor [weak self] in
+      await previousTask?.value
       guard let self else { return }
+      defer {
+        isTransferringMappings = false
+        isReplacingMappings = false
+      }
+      guard canUndoLastImport else { return }
       do {
         let restored = try await mappingStore.undoConfigurationImport()
-        install(restored.gestureDatabase)
-        if let settings = restored.settings {
-          applyImportedSettings(settings)
-        }
+        install(restored.gestureDatabase, settings: restored.settings)
+        mappingWriteFailed = false
         canUndoLastImport = false
         mappingTransferMessage = String(
           localized: "The last import was undone."
         )
+      } catch MappingStoreError.importPreviewOutdated {
+        await refreshAfterImportConflict(mappingStore)
+        mappingStoreError = String(localized: "The last import could not be undone.")
       } catch {
         mappingStoreError = String(
           localized: "The last import could not be undone."
         )
       }
-      isTransferringMappings = false
     }
   }
 
@@ -2332,6 +2432,7 @@ final class AppModel: ObservableObject {
     favoriteActionPresetIDs = preferencesStore.favoriteActionPresetIDs
     recentActionPresetIDs = preferencesStore.recentActionPresetIDs
     triggerConfigurationError = nil
+    reconcileSecondaryTriggerConflict()
 
     eventTapManager.setEnabled(isEnabled && !isPracticingGesture)
     overlayController.eventSink.setEnabled(isOverlayEnabled)
@@ -2365,17 +2466,19 @@ final class AppModel: ObservableObject {
     }
   }
 
+  @discardableResult
   private func mutateLibrary(
     _ mutation: (inout GestureLibrary) throws -> Void
-  ) {
+  ) -> Bool {
     var library = GestureLibrary(database: database)
     do {
       try mutation(&library)
-      apply(library.database)
+      return apply(library.database)
     } catch {
       mappingStoreError = String(
         localized: "Gesture changes could not be saved."
       )
+      return false
     }
   }
 
@@ -2499,7 +2602,13 @@ final class AppModel: ObservableObject {
     return migrated
   }
 
-  private func apply(_ updatedDatabase: GestureDatabase) {
+  static var incompatibleTriggerMessage: String {
+    String(localized: "The selected trigger, input device and activation variant are incompatible.")
+  }
+
+  @discardableResult
+  private func apply(_ updatedDatabase: GestureDatabase) -> Bool {
+    guard !isReplacingMappings else { return false }
     guard let mappingStore else {
       diagnosticLogger.record(
         level: .error,
@@ -2510,10 +2619,14 @@ final class AppModel: ObservableObject {
       mappingStoreError = String(
         localized: "Gesture storage is unavailable."
       )
-      return
+      return false
     }
     do {
-      try mappingStore.validate(updatedDatabase)
+      try mappingStore.validate(
+        updatedDatabase, defaultTrigger: triggerButton, preserving: database)
+    } catch MappingStoreError.incompatibleTrigger {
+      mappingStoreError = Self.incompatibleTriggerMessage
+      return false
     } catch {
       diagnosticLogger.record(
         level: .error,
@@ -2524,28 +2637,18 @@ final class AppModel: ObservableObject {
       mappingStoreError = String(
         localized: "Gesture changes could not be saved."
       )
-      return
+      return false
     }
 
-    database = updatedDatabase
-    mappings = updatedDatabase.mappings
-    gestureApplicationGroups = updatedDatabase.applicationGroups
-    managedApplicationBundleIdentifiers =
-      updatedDatabase.managedApplicationBundleIdentifiers
-    gestureConfigurationSets = updatedDatabase.configurationSets
-    namedGestureActions = updatedDatabase.namedActions
-    mappingCount = mappings.count
-    mappingStoreError = nil
-    reconcileSecondaryTriggerConflict()
-    eventTapManager.updateMappingSnapshot(
-      updatedDatabase.compiledSnapshot
-    )
+    install(updatedDatabase)
 
     let previousTask = persistenceTask
     persistenceTask = Task { @MainActor [weak self] in
       await previousTask?.value
       do {
         try await mappingStore.save(updatedDatabase)
+        self?.mappingWriteFailed = false
+        self?.canUndoLastImport = false
         self?.diagnosticLogger.record(
           category: "storage",
           name: "mappings_saved",
@@ -2556,6 +2659,8 @@ final class AppModel: ObservableObject {
       } catch {
         guard let self, database == updatedDatabase else { return }
         let persistedDatabase = await mappingStore.currentDatabase()
+        guard database == updatedDatabase else { return }
+        mappingWriteFailed = true
         install(persistedDatabase)
         mappingStoreError = String(
           localized: "Gesture changes could not be saved."
@@ -2570,6 +2675,7 @@ final class AppModel: ObservableObject {
         )
       }
     }
+    return true
   }
 
   @discardableResult
@@ -2598,6 +2704,7 @@ final class AppModel: ObservableObject {
       await previousTask?.value
       do {
         try await scriptLibraryStore.save(updatedItems)
+        self?.scriptWriteFailed = false
         self?.diagnosticLogger.record(
           category: "storage",
           name: "script_library_saved",
@@ -2607,7 +2714,10 @@ final class AppModel: ObservableObject {
         guard let self, userScriptLibrary == updatedItems else {
           return
         }
-        userScriptLibrary = await scriptLibraryStore.currentItems()
+        let persistedItems = await scriptLibraryStore.currentItems()
+        guard userScriptLibrary == updatedItems else { return }
+        scriptWriteFailed = true
+        userScriptLibrary = persistedItems
         scriptLibraryError = String(
           localized: "Script library changes could not be saved."
         )
@@ -2624,7 +2734,7 @@ final class AppModel: ObservableObject {
     return true
   }
 
-  private func install(_ loadedDatabase: GestureDatabase) {
+  private func install(_ loadedDatabase: GestureDatabase, settings: AppSettingsSnapshot? = nil) {
     database = loadedDatabase
     mappings = loadedDatabase.mappings
     gestureApplicationGroups = loadedDatabase.applicationGroups
@@ -2634,10 +2744,12 @@ final class AppModel: ObservableObject {
     namedGestureActions = loadedDatabase.namedActions
     mappingCount = mappings.count
     mappingStoreError = nil
-    reconcileSecondaryTriggerConflict()
-    eventTapManager.updateMappingSnapshot(
-      loadedDatabase.compiledSnapshot
-    )
+    if let settings {
+      applyImportedSettings(settings)
+    } else {
+      reconcileSecondaryTriggerConflict()
+    }
+    publishSnapshot(loadedDatabase.compiledSnapshot)
   }
 
   private func handleEventTapState(_ state: EventTapManagerState) {

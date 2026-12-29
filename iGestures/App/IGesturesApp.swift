@@ -107,6 +107,27 @@ extension InterfaceAppearance {
       #endif
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+      guard let model = Self.model, model.hasPendingWrites else { return .terminateNow }
+      Task { @MainActor in
+        var shouldQuit = await model.finishPendingWrites()
+        if !shouldQuit {
+          let alert = NSAlert()
+          alert.messageText = String(localized: "Some changes could not be saved.")
+          alert.informativeText = String(localized: "Quit and discard the unsaved changes?")
+          alert.addButton(withTitle: String(localized: "Cancel"))
+          alert.addButton(withTitle: String(localized: "Quit"))
+          shouldQuit = alert.runModal() == .alertSecondButtonReturn
+        }
+        sender.reply(toApplicationShouldTerminate: shouldQuit)
+      }
+      return .terminateLater
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+      Self.model?.prepareForTermination()
+    }
+
     func applicationShouldHandleReopen(
       _ sender: NSApplication, hasVisibleWindows flag: Bool
     ) -> Bool {
@@ -217,7 +238,7 @@ private final class SettingsWindowController:
     if notification.object as? NSWindow
       === permissionDragHelperWindowController?.window
     {
-      permissionDragHelperState.isPresented = false
+      closePermissionDragHelper()
     }
   }
 
@@ -238,14 +259,6 @@ private final class SettingsWindowController:
       permissionDragHelperWindowController = NSWindowController(window: panel)
     }
 
-    if let panel = permissionDragHelperWindowController?.window {
-      applyAppearance(to: panel)
-      if let settingsFrame = SystemSettingsWindowLocator.currentWindowFrame() {
-        dockPermissionDragHelper(panel, to: settingsFrame)
-        panel.orderFrontRegardless()
-      }
-    }
-
     startPermissionDragTracking()
   }
 
@@ -253,6 +266,7 @@ private final class SettingsWindowController:
     permissionDragTrackingTask?.cancel()
     permissionDragTrackingTask = nil
     permissionDragHelperState.isPresented = false
+    permissionDragHelperState.isVisible = false
     permissionDragHelperState.isDraggingIcon = false
     permissionDragHelperWindowController?.window?.orderOut(nil)
   }
@@ -261,62 +275,54 @@ private final class SettingsWindowController:
     permissionDragTrackingTask?.cancel()
     permissionDragTrackingTask = Task { @MainActor [weak self] in
       let openedAt = ContinuousClock.now
-      var hasSeenSystemSettings = false
-      var missingWindowStreak = 0
-
+      var tracking = PermissionDragTracking()
+      var lastFrame: NSRect?
       while !Task.isCancelled {
         guard let self,
           self.permissionDragHelperState.isPresented,
           let panel = self.permissionDragHelperWindowController?.window
-        else {
+        else { return }
+
+        let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let dragging = self.permissionDragHelperState.isDraggingIcon
+        let update = tracking.update(
+          elapsed: ContinuousClock.now - openedAt,
+          isFrontmost: frontmost == SystemSettingsWindowLocator.bundleIdentifier,
+          dragging: dragging,
+          isRunning: {
+            !NSRunningApplication.runningApplications(
+              withBundleIdentifier: SystemSettingsWindowLocator.bundleIdentifier
+            ).isEmpty
+          }, windowFrame: { SystemSettingsWindowLocator.currentWindowFrame() })
+        var interval = Duration.milliseconds(60)
+        switch update {
+        case .close:
+          self.closePermissionDragHelper()
           return
-        }
-
-        self.applyAppearance(to: panel)
-
-        if let settingsFrame = SystemSettingsWindowLocator.currentWindowFrame() {
-          hasSeenSystemSettings = true
-          missingWindowStreak = 0
-          self.dockPermissionDragHelper(panel, to: settingsFrame)
-
-          let frontmostBundleID =
-            NSWorkspace.shared.frontmostApplication?.bundleIdentifier
-          let ownBundleID = Bundle.main.bundleIdentifier
-          let withinLaunchGrace =
-            (ContinuousClock.now - openedAt) < .milliseconds(1_500)
-          let shouldBeVisible =
-            self.permissionDragHelperState.isDraggingIcon
-            || frontmostBundleID
-              == SystemSettingsWindowLocator.bundleIdentifier
-            || frontmostBundleID == ownBundleID
-            || withinLaunchGrace
-
-          if shouldBeVisible {
-            if !panel.isVisible {
-              panel.orderFrontRegardless()
-            }
-          } else if panel.isVisible {
-            panel.orderOut(nil)
-          }
-        } else if hasSeenSystemSettings {
-          missingWindowStreak += 1
-          if missingWindowStreak >= 4 {
-            self.closePermissionDragHelper()
-            return
-          }
-        } else if (ContinuousClock.now - openedAt) >= .milliseconds(700) {
+        case .hidden:
+          if panel.isVisible { panel.orderOut(nil) }
+          lastFrame = nil
+          interval = .milliseconds(400)
+        case .waiting:
+          break
+        case .dock(let frame):
+          if frame == lastFrame && !dragging { interval = .milliseconds(150) }
+          lastFrame = frame
+          self.dockPermissionDragHelper(panel, to: frame)
+        case .fallback:
           if let screen = NSScreen.main ?? NSScreen.screens.first {
-            let fallback = SystemSettingsDockGeometry.fallbackBarFrame(
-              in: screen.visibleFrame
-            )
-            self.applyFrameIfNeeded(fallback, to: panel)
-          }
-          if !panel.isVisible {
-            panel.orderFrontRegardless()
+            self.applyFrameIfNeeded(
+              SystemSettingsDockGeometry.fallbackBarFrame(in: screen.visibleFrame), to: panel)
           }
         }
-
-        try? await Task.sleep(for: .milliseconds(60))
+        if lastFrame != nil || update == .fallback {
+          self.applyAppearance(to: panel)
+          if !panel.isVisible { panel.orderFrontRegardless() }
+        }
+        if self.permissionDragHelperState.isVisible != panel.isVisible {
+          self.permissionDragHelperState.isVisible = panel.isVisible
+        }
+        try? await Task.sleep(for: interval)
       }
     }
   }
@@ -834,6 +840,9 @@ private struct OnboardingView: View {
         .disabled(!model.hasMissingPermissions)
         Text(model.permissionStatusText)
           .foregroundStyle(.secondary)
+      }
+      if let message = model.permissionSettingsError {
+        Text(message).font(.caption).foregroundStyle(.orange)
       }
 
       Group {

@@ -60,7 +60,6 @@ public struct GestureTrainingSession: Sendable {
   public let configuration: Configuration
 
   private let existingMappings: [GestureMapping]
-  private let editingMappingID: UUID?
   private let normalizer: GestureNormalizer
   private let recognizer: GestureRecognizer
   private let defaultTriggerButton: GestureTriggerButton
@@ -78,8 +77,13 @@ public struct GestureTrainingSession: Sendable {
     normalizer: GestureNormalizer = GestureNormalizer(),
     recognizer: GestureRecognizer = GestureRecognizer()
   ) {
-    self.existingMappings = existingMappings
-    self.editingMappingID = editingMappingID
+    let editing = editingMappingID.flatMap { id in existingMappings.first { $0.id == id } }
+    self.existingMappings =
+      editing?.inputVariant.requiresDrawnGesture == false
+      ? []
+      : existingMappings.filter {
+        $0.id != editingMappingID && $0.isEnabled && $0.inputVariant.requiresDrawnGesture
+      }
     self.appScope = appScope
     self.applicationGroupID = applicationGroupID
     self.triggerButton = triggerButton
@@ -241,7 +245,6 @@ public struct GestureTrainingSession: Sendable {
   ) -> (mappingID: UUID, distance: Float)? {
     existingMappings
       .lazy
-      .filter { $0.id != editingMappingID }
       .filter { $0.appScope.competes(with: appScope) }
       .filter { $0.applicationGroupID == applicationGroupID }
       .filter {

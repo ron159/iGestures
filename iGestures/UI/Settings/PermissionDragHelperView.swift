@@ -87,6 +87,37 @@ enum SystemSettingsDockGeometry {
   }
 }
 
+struct PermissionDragTracking {
+  enum Update: Equatable {
+    case hidden, waiting, fallback
+    case dock(NSRect)
+    case close
+  }
+
+  private var foundWindow = false
+  private var missingCount = 0
+
+  mutating func update(
+    elapsed: Duration, isFrontmost: Bool, dragging: Bool,
+    isRunning: () -> Bool, windowFrame: () -> NSRect?
+  ) -> Update {
+    if !foundWindow && !dragging && elapsed >= .seconds(5) { return .close }
+    guard isFrontmost || dragging else {
+      return foundWindow && !isRunning() ? .close : .hidden
+    }
+    if let frame = windowFrame() {
+      foundWindow = true
+      missingCount = 0
+      return .dock(frame)
+    }
+    if foundWindow {
+      missingCount += 1
+      return missingCount >= 4 && !dragging ? .close : .waiting
+    }
+    return elapsed >= .milliseconds(700) ? .fallback : .waiting
+  }
+}
+
 @MainActor
 enum SystemSettingsWindowLocator {
   static let bundleIdentifier = "com.apple.systempreferences"
@@ -390,6 +421,7 @@ struct DraggableAppIconRepresentable: NSViewRepresentable {
 final class PermissionDragHelperState: ObservableObject {
   @Published var activePane: PermissionSettingsPane
   @Published var isPresented = false
+  @Published var isVisible = false
   @Published var autoCloseOnGrant = true
   @Published var dockPlacement: SystemSettingsDockPlacement = .bottom
   @Published var isDraggingIcon = false
@@ -621,8 +653,8 @@ struct PermissionDragHelperView: View {
       maxHeight: SystemSettingsDockGeometry.barHeight
     )
     .preferredColorScheme(model.interfaceAppearance.preferredColorScheme)
-    .task(id: state.isPresented) {
-      guard state.isPresented else {
+    .task(id: state.isVisible) {
+      guard state.isVisible else {
         postDragRefreshTask?.cancel()
         didAutoCloseSchedule = false
         return
@@ -631,7 +663,7 @@ struct PermissionDragHelperView: View {
       await pollPermissionsUntilGranted()
     }
     .onChange(of: model.permissionDiagnostics) { _, diagnostics in
-      guard state.isPresented else { return }
+      guard state.isVisible else { return }
       handleDiagnosticsChanged(diagnostics)
     }
     .onDisappear {
@@ -651,26 +683,15 @@ struct PermissionDragHelperView: View {
         schedulePostDragRefresh()
       }
 
-      VStack(alignment: .leading, spacing: 2) {
-        HStack(spacing: 5) {
-          Image(
-            systemName: state.dockPlacement == .bottom
-              ? "arrow.up.circle.fill" : "arrow.down.circle.fill"
-          )
-          .font(.callout)
-          .foregroundStyle(Color.accentColor)
-          .accessibilityHidden(true)
-
-          Text(dockedInstructionTitle)
-            .font(.callout.weight(.semibold))
-            .lineLimit(1)
-        }
-
-        Text(dockedInstructionSubtitle)
-          .font(.caption2)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
+      ViewThatFits(in: .horizontal) {
+        instructions(title: dockedInstructionTitle, subtitle: dockedInstructionSubtitle)
+          .fixedSize(horizontal: true, vertical: false)
+        instructions(
+          title: state.activePane == .accessibility
+            ? String(localized: "Accessibility") : String(localized: "Input Monitoring"),
+          subtitle: String(localized: "Drag the icon into the list"))
       }
+      .help(dockedInstructionTitle + "\n" + dockedInstructionSubtitle)
       .frame(maxWidth: .infinity, alignment: .leading)
 
       panePills
@@ -703,22 +724,51 @@ struct PermissionDragHelperView: View {
     }
   }
 
-  private var panePills: some View {
-    HStack(spacing: 4) {
-      panePillButton(
-        pane: .accessibility,
-        title: String(localized: "Accessibility"),
-        isGranted: isAccessibilityPaneGranted
-      )
-      panePillButton(
-        pane: .inputMonitoring,
-        title: String(localized: "Input Monitoring"),
-        isGranted: isInputMonitoringPaneGranted
-      )
+  private func instructions(title: String, subtitle: String) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: 5) {
+        Image(
+          systemName: state.dockPlacement == .bottom
+            ? "arrow.up.circle.fill" : "arrow.down.circle.fill"
+        )
+        .font(.callout)
+        .foregroundStyle(Color.accentColor)
+        .accessibilityHidden(true)
+
+        Text(title)
+          .font(.callout.weight(.semibold))
+          .lineLimit(1)
+          .minimumScaleFactor(0.88)
+      }
+
+      Text(subtitle)
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .minimumScaleFactor(0.88)
     }
-    .padding(3)
-    .background(
-      Capsule().fill(Color.primary.opacity(0.06))
+  }
+
+  private var panePills: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 4) { paneButtons }
+        .padding(3)
+        .background(Capsule().fill(Color.primary.opacity(0.06)))
+        .fixedSize(horizontal: true, vertical: false)
+      VStack(alignment: .leading, spacing: 0) { paneButtons }
+    }
+  }
+
+  @ViewBuilder private var paneButtons: some View {
+    panePillButton(
+      pane: .accessibility,
+      title: String(localized: "Accessibility"),
+      isGranted: isAccessibilityPaneGranted
+    )
+    panePillButton(
+      pane: .inputMonitoring,
+      title: String(localized: "Input Monitoring"),
+      isGranted: isInputMonitoringPaneGranted
     )
   }
 
@@ -729,8 +779,11 @@ struct PermissionDragHelperView: View {
   ) -> some View {
     let isSelected = state.activePane == pane
     return Button {
-      state.activePane = pane
-      model.openPermissionSettings(pane, showDragHelper: false)
+      if model.openPermissionSettings(pane, showDragHelper: false) {
+        state.activePane = pane
+      } else {
+        onClose()
+      }
     } label: {
       HStack(spacing: 4) {
         Image(
@@ -754,6 +807,7 @@ struct PermissionDragHelperView: View {
       .foregroundStyle(isSelected ? .primary : .secondary)
     }
     .buttonStyle(.plain)
+    .help(title)
   }
 
   private var grantedStrip: some View {
@@ -849,8 +903,11 @@ struct PermissionDragHelperView: View {
       diagnostics.accessibilityTrusted && diagnostics.postEventAccess,
       !diagnostics.listenEventAccess
     {
-      state.activePane = .inputMonitoring
-      model.openPermissionSettings(.inputMonitoring, showDragHelper: false)
+      if model.openPermissionSettings(.inputMonitoring, showDragHelper: false) {
+        state.activePane = .inputMonitoring
+      } else {
+        onClose()
+      }
     }
   }
 
@@ -872,7 +929,7 @@ struct PermissionDragHelperView: View {
     didAutoCloseSchedule = true
     Task { @MainActor in
       try? await Task.sleep(for: .milliseconds(1_500))
-      guard !Task.isCancelled, state.isPresented, !model.hasMissingPermissions
+      guard !Task.isCancelled, state.isVisible, !model.hasMissingPermissions
       else {
         return
       }

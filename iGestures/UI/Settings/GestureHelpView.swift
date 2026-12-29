@@ -8,6 +8,31 @@ struct GestureHelpView: View {
   @State private var practice: PracticeTarget?
   @State private var context = GestureMatchContext()
   @State private var showOverridden = false
+  @State private var referenceResult: ReferenceResult?
+
+  private struct ReferenceQuery: Equatable, Sendable {
+    let revision: UInt64
+    let bundleID: String?
+    let trigger: GestureTriggerButton
+    let context: GestureMatchContext
+    let exclusions: Set<ApplicationExclusionRule>
+    let trackpadEnabled: Bool
+    let sensitivity: RecognitionSensitivity
+  }
+
+  private struct ReferenceResult: Sendable {
+    let query: ReferenceQuery
+    let active: [GestureReferenceEntry]
+    let overridden: [GestureReferenceEntry]
+  }
+
+  private var referenceQuery: ReferenceQuery? {
+    guard model.gestureHelpPage == .reference else { return nil }
+    return ReferenceQuery(
+      revision: model.mappingRevision, bundleID: model.currentApplicationBundleIdentifier,
+      trigger: model.triggerButton, context: context, exclusions: model.applicationExclusions,
+      trackpadEnabled: model.isTrackpadGestureEnabled, sensitivity: model.recognitionSensitivity)
+  }
 
   init(model: AppModel, showSettings: @escaping () -> Void) {
     self.model = model
@@ -58,6 +83,7 @@ struct GestureHelpView: View {
     }
     .frame(minWidth: 530, idealWidth: 610, minHeight: 430, idealHeight: 660)
     .onAppear { refreshContext() }
+    .task(id: referenceQuery) { await loadReference() }
     .preferredColorScheme(model.interfaceAppearance.preferredColorScheme)
     .onChange(of: model.currentApplicationBundleIdentifier) { refreshContext() }
     .sheet(item: $practice) { target in
@@ -109,16 +135,30 @@ struct GestureHelpView: View {
     }
   }
 
+  private func loadReference() async {
+    guard let query = referenceQuery, query != referenceResult?.query else { return }
+    let snapshot = model.assistanceSnapshot
+    let worker = Task.detached(priority: .userInitiated) {
+      let entries = GestureAssistance.reference(
+        snapshot: snapshot, bundleID: query.bundleID, defaultTrigger: query.trigger,
+        context: query.context, exclusions: query.exclusions,
+        trackpadGestureEnabled: query.trackpadEnabled,
+        recognizer: GestureRecognizer(configuration: query.sensitivity.configuration))
+      return ReferenceResult(
+        query: query, active: entries.filter { $0.overriddenBy == nil },
+        overridden: entries.filter { $0.overriddenBy != nil })
+    }
+    let result = await withTaskCancellationHandler {
+      await worker.value
+    } onCancel: {
+      worker.cancel()
+    }
+    guard !Task.isCancelled, query == referenceQuery else { return }
+    referenceResult = result
+  }
+
   private var reference: some View {
-    let entries = GestureAssistance.reference(
-      snapshot: model.assistanceSnapshot,
-      bundleID: model.currentApplicationBundleIdentifier,
-      defaultTrigger: model.triggerButton, context: context,
-      exclusions: model.applicationExclusions,
-      trackpadGestureEnabled: model.isTrackpadGestureEnabled,
-      recognizer: GestureRecognizer(configuration: model.recognitionSensitivity.configuration)
-    )
-    return VStack(alignment: .leading, spacing: 12) {
+    LazyVStack(alignment: .leading, spacing: 12) {
       Text(
         String(
           localized:
@@ -126,25 +166,32 @@ struct GestureHelpView: View {
         )
       )
       .font(.callout).foregroundStyle(.secondary)
-      if entries.isEmpty {
-        Text(
-          String(
-            localized:
-              "No gestures are available here. Check app exclusions, enabled rules and configuration sets."
+      if let result = referenceResult, result.query == referenceQuery {
+        if result.active.isEmpty && result.overridden.isEmpty {
+          Text(
+            String(
+              localized:
+                "No gestures are available here. Check app exclusions, enabled rules and configuration sets."
+            )
           )
-        )
-        .padding(.vertical)
-      }
-      ForEach(entries.filter { $0.overriddenBy == nil }) { entry in
-        referenceRow(entry)
-      }
-      if entries.contains(where: { $0.overriddenBy != nil }) {
-        DisclosureGroup(String(localized: "Rules With Another Match"), isExpanded: $showOverridden)
-        {
-          ForEach(entries.filter { $0.overriddenBy != nil }) { entry in
-            referenceRow(entry)
+          .padding(.vertical)
+        }
+        ForEach(result.active) { entry in
+          referenceRow(entry)
+        }
+        if !result.overridden.isEmpty {
+          DisclosureGroup(
+            String(localized: "Rules With Another Match"), isExpanded: $showOverridden
+          ) {
+            LazyVStack(alignment: .leading, spacing: 12) {
+              ForEach(result.overridden) { entry in
+                referenceRow(entry)
+              }
+            }
           }
         }
+      } else {
+        ProgressView().frame(maxWidth: .infinity).padding()
       }
     }
   }

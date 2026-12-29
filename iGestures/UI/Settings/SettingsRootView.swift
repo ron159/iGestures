@@ -748,6 +748,7 @@ struct AdvancedSettingsView: View {
   @ObservedObject var model: AppModel
   @ObservedObject private var diagnosticsState: GestureDiagnosticsState
   @State private var isDiagnosticsExpanded = false
+  @State private var isConfirmingUndo = false
   @State private var isScriptLibraryPresented = false
   @State private var isConfigurationSetsPresented = false
   @State private var isNamedActionsPresented = false
@@ -808,9 +809,23 @@ struct AdvancedSettingsView: View {
             chooseExportFile()
           }
           Button(String(localized: "Undo Import")) {
-            model.undoLastImport()
+            isConfirmingUndo = true
           }
           .disabled(!model.canUndoLastImport)
+          .confirmationDialog(
+            String(localized: "Restore the library from before the import?"),
+            isPresented: $isConfirmingUndo, titleVisibility: .visible
+          ) {
+            Button(String(localized: "Undo Import"), role: .destructive) {
+              model.undoLastImport()
+            }
+          } message: {
+            Text(
+              String(
+                localized:
+                  "This restores the entire library. If settings were imported, any later settings changes will also be replaced."
+              ))
+          }
         }
         .disabled(model.isTransferringMappings)
 
@@ -1439,7 +1454,7 @@ private struct NamedGestureActionsView: View {
   }
 }
 
-private struct MappingImportPreviewView: View {
+struct MappingImportPreviewView: View {
   @Environment(\.dismiss) private var dismiss
   let preview: MappingImportPreview
   let onCancel: () -> Void
@@ -1452,6 +1467,69 @@ private struct MappingImportPreviewView: View {
         .font(.title2)
         .fontWeight(.semibold)
 
+      ScrollView {
+        details.frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .frame(minHeight: 130, idealHeight: 340, maxHeight: 400)
+
+      Text(
+        String(
+          localized:
+            "Merge keeps your existing gestures. Replace All replaces your library. You can undo the import until you edit the library."
+        )
+      )
+      .foregroundStyle(.secondary)
+
+      HStack {
+        Spacer()
+        Button(String(localized: "Cancel")) {
+          onCancel()
+          dismiss()
+        }
+        .adaptiveGlassButtonStyle()
+        Button(String(localized: "Replace All"), role: .destructive) {
+          onReplace()
+          dismiss()
+        }
+        .adaptiveGlassButtonStyle()
+        Button(String(localized: "Merge")) {
+          onMerge()
+          dismiss()
+        }
+        .adaptiveGlassButtonStyle(prominent: true)
+        .keyboardShortcut(.defaultAction)
+      }
+    }
+    .padding(24)
+    .frame(width: 520)
+  }
+
+  private var conflictingGroups: [String] {
+    preview.conflicts.compactMap {
+      guard case .applicationGroup(let name) = $0 else { return nil }
+      return name
+    }
+  }
+
+  private var secondaryConflictMessage: String? {
+    for case .secondaryTrigger(let trigger, let merge, let replace) in preview.conflicts {
+      let format: String
+      if merge && replace {
+        format = String(
+          localized: "Both options will disable the conflicting secondary trigger (%@).")
+      } else if merge {
+        format = String(localized: "Merging will disable the conflicting secondary trigger (%@).")
+      } else {
+        format = String(
+          localized: "Replacing all will disable the conflicting secondary trigger (%@).")
+      }
+      return String(format: format, trigger.localizedName)
+    }
+    return nil
+  }
+
+  private var details: some View {
+    VStack(alignment: .leading, spacing: 16) {
       Grid(alignment: .leading, horizontalSpacing: 20) {
         if let packName = preview.packName {
           GridRow {
@@ -1476,7 +1554,7 @@ private struct MappingImportPreviewView: View {
           )
         }
         GridRow {
-          Text(String(localized: "New Mappings"))
+          Text(String(localized: "New Mappings on Merge"))
           Text("\(preview.mappingsToAdd)")
             .numericIndicator(preview.mappingsToAdd)
         }
@@ -1517,6 +1595,35 @@ private struct MappingImportPreviewView: View {
         .foregroundStyle(.secondary)
       }
 
+      if !conflictingGroups.isEmpty {
+        Text(
+          String(
+            format: String(
+              localized:
+                "On merge, gestures keep their original app lists instead of joining conflicting groups: %@"
+            ), conflictingGroups.joined(separator: ", "))
+        )
+        .foregroundStyle(.orange)
+      }
+      if preview.conflicts.contains(where: { conflict in
+        switch conflict {
+        case .changedConfigurationSetID, .changedNamedActionID: true
+        default: false
+        }
+      }) {
+        Text(
+          String(
+            localized:
+              "On merge, new gestures use separate copies of conflicting configuration sets and named actions."
+          )
+        )
+        .foregroundStyle(.orange)
+      }
+      if let secondaryConflictMessage {
+        Text(secondaryConflictMessage)
+          .foregroundStyle(.orange)
+      }
+
       if preview.includesSettings {
         Text(
           String(
@@ -1530,7 +1637,7 @@ private struct MappingImportPreviewView: View {
 
       if !preview.scriptsRequiringConfirmation.isEmpty {
         GroupBox(String(localized: "Scripts Require Review")) {
-          VStack(alignment: .leading, spacing: 8) {
+          LazyVStack(alignment: .leading, spacing: 8) {
             Text(
               String(
                 localized:
@@ -1552,37 +1659,7 @@ private struct MappingImportPreviewView: View {
           }
         }
       }
-
-      Text(
-        String(
-          localized:
-            "Merge is non-destructive. Replace removes the current library after creating an undo backup."
-        )
-      )
-      .foregroundStyle(.secondary)
-
-      HStack {
-        Spacer()
-        Button(String(localized: "Cancel")) {
-          onCancel()
-          dismiss()
-        }
-        .adaptiveGlassButtonStyle()
-        Button(String(localized: "Replace All"), role: .destructive) {
-          onReplace()
-          dismiss()
-        }
-        .adaptiveGlassButtonStyle()
-        Button(String(localized: "Merge")) {
-          onMerge()
-          dismiss()
-        }
-        .adaptiveGlassButtonStyle(prominent: true)
-        .keyboardShortcut(.defaultAction)
-      }
     }
-    .padding(24)
-    .frame(width: 520)
   }
 }
 
@@ -1706,6 +1783,11 @@ struct PermissionsSettingsView: View {
         Section(String(localized: "Quick Drag Setup")) {
           PermissionDragQuickCard(model: model, showsContainer: false)
         }
+      }
+
+      if let message = model.permissionSettingsError {
+        Label(message, systemImage: "exclamationmark.triangle.fill")
+          .foregroundStyle(.orange)
       }
 
       Section(String(localized: "Required Permissions")) {

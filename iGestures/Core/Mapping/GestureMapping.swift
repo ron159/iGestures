@@ -723,6 +723,17 @@ public enum InputDeviceScope: Codable, Hashable, Sendable {
     self != .any
   }
 
+  func selectingTrigger(_ trigger: GestureTriggerButton) -> Self {
+    if trigger == .trackpad { return .trackpad }
+    return self == .trackpad ? .mouse(identifier: nil) : self
+  }
+
+  func pairedTrigger(_ trigger: GestureTriggerButton?) -> GestureTriggerButton? {
+    if self == .trackpad { return .trackpad }
+    if case .mouse = self, trigger == .trackpad { return nil }
+    return trigger
+  }
+
   public func competes(with other: InputDeviceScope) -> Bool {
     switch (self, other) {
     case (.any, .any), (.trackpad, .trackpad):
@@ -837,6 +848,17 @@ public enum GestureScrollDirection:
   case up
   case down
   case either
+}
+
+extension GestureTriggerButton {
+  func supports(_ variant: GestureInputVariant, device: InputDeviceScope) -> Bool {
+    guard variant == .draw || supportsDirectActions else { return false }
+    switch device {
+    case .any: return true
+    case .mouse: return self != .trackpad
+    case .trackpad: return self == .trackpad
+    }
+  }
 }
 
 public enum GestureInputVariant: Codable, Hashable, Sendable {

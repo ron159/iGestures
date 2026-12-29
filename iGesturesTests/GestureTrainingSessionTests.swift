@@ -68,6 +68,24 @@ final class GestureTrainingSessionTests: XCTestCase {
     XCTAssertEqual(mappingID, existingID)
   }
 
+  func testDisabledAndDirectMappingsDoNotBlockDrawing() throws {
+    var mapping = GestureMapping(
+      name: "Prior", templates: [try normalized(angle: 0)], action: .window(.leftHalf))
+    mapping.inputVariant = .longPress(minimumDuration: 0.6)
+    var direct = GestureTrainingSession(existingMappings: [mapping])
+    let competitor = GestureMapping(
+      name: "Draw", templates: mapping.templates, action: .window(.rightHalf))
+    var retraining = GestureTrainingSession(
+      existingMappings: [mapping, competitor], editingMappingID: mapping.id)
+    mapping.inputVariant = .draw
+    mapping.isEnabled = false
+    var disabled = GestureTrainingSession(existingMappings: [mapping])
+    let points = line(angle: 0, offset: 10)
+    XCTAssertEqual(direct.recordSample(points), .sampleAccepted(count: 1, required: 3))
+    XCTAssertEqual(retraining.recordSample(points), .sampleAccepted(count: 1, required: 3))
+    XCTAssertEqual(disabled.recordSample(points), .sampleAccepted(count: 1, required: 3))
+  }
+
   func testEditingMappingDoesNotConflictWithItself() throws {
     let existingID = UUID()
     let existing = GestureMapping(

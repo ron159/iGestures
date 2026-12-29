@@ -7780,6 +7780,336 @@
           }
         }
       }
+    },
+    "%@: %lld%%": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@：%lld%%"
+          }
+        }
+      }
+    },
+    "Any": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不限"
+          }
+        }
+      }
+    },
+    "Choose a compatible trigger for gestures using the global default first.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请先为使用全局默认值的手势选择兼容的触发键。"
+          }
+        }
+      }
+    },
+    "Command": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command 键"
+          }
+        }
+      }
+    },
+    "Control": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Control 键"
+          }
+        }
+      }
+    },
+    "Could not open System Settings. Open Privacy & Security manually.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法打开系统设置。请手动打开“隐私与安全性”。"
+          }
+        }
+      }
+    },
+    "Drag the icon into the list": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将图标拖入列表"
+          }
+        }
+      }
+    },
+    "Enable trackpad gestures in Settings to use this trigger.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要使用此触发键，请先在设置中启用触控板手势。"
+          }
+        }
+      }
+    },
+    "Enabled": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "启用"
+          }
+        }
+      }
+    },
+    "Enter valid numeric display IDs separated by commas.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "请输入有效的数字显示器 ID，多个 ID 用逗号分隔。"
+          }
+        }
+      }
+    },
+    "Export": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "导出"
+          }
+        }
+      }
+    },
+    "Gesture Recognition": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手势识别"
+          }
+        }
+      }
+    },
+    "Keyboard and trackpad triggers support drawing only.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "键盘和触控板触发键仅支持绘制手势。"
+          }
+        }
+      }
+    },
+    "Merge keeps your existing gestures. Replace All replaces your library. You can undo the import until you edit the library.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并会保留现有手势，全部替换会覆盖整个手势库。编辑手势库前可撤销本次导入。"
+          }
+        }
+      }
+    },
+    "Merging will disable the conflicting secondary trigger (%@).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并将停用有冲突的第二触发键（%@）。"
+          }
+        }
+      }
+    },
+    "New Mappings on Merge": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并时新增的映射"
+          }
+        }
+      }
+    },
+    "On merge, gestures keep their original app lists instead of joining conflicting groups: %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并时，属于以下冲突分组的手势将保留原有应用列表，并解除分组关联：%@"
+          }
+        }
+      }
+    },
+    "On merge, new gestures use separate copies of conflicting configuration sets and named actions.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "合并时，新增手势将使用有冲突的配置集和命名动作的独立副本。"
+          }
+        }
+      }
+    },
+    "Option": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Option 键"
+          }
+        }
+      }
+    },
+    "Quit and discard the unsaved changes?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要退出并放弃未保存的更改吗？"
+          }
+        }
+      }
+    },
+    "Restore the library from before the import?": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要恢复导入前的手势库吗？"
+          }
+        }
+      }
+    },
+    "Run Named Action": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "运行命名动作"
+          }
+        }
+      }
+    },
+    "Shift": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shift 键"
+          }
+        }
+      }
+    },
+    "Some changes could not be saved.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "部分更改未能保存。"
+          }
+        }
+      }
+    },
+    "Switch Configuration": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换配置"
+          }
+        }
+      }
+    },
+    "The gesture library changed. Preview the import again.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手势库已更改，请重新预览导入内容。"
+          }
+        }
+      }
+    },
+    "The gesture name is too long. Use at most 200 UTF-8 bytes.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手势名称过长，请将长度限制在 200 个 UTF-8 字节以内。"
+          }
+        }
+      }
+    },
+    "The selected trigger, input device and activation variant are incompatible.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所选触发键、输入设备与触发方式不兼容。"
+          }
+        }
+      }
+    },
+    "This gesture library needs a newer version of iGestures.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此手势库需要更新版本的 iGestures 才能打开。"
+          }
+        }
+      }
+    },
+    "This restores the entire library. If settings were imported, any later settings changes will also be replaced.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这会恢复整个手势库。如果上次也导入了设置，导入后对设置所做的更改也会被覆盖。"
+          }
+        }
+      }
+    },
+    "This script library needs a newer version of iGestures.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此脚本库需要更新版本的 iGestures 才能打开。"
+          }
+        }
+      }
+    },
+    "Both options will disable the conflicting secondary trigger (%@).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "两种导入方式都会停用有冲突的第二触发键（%@）。"
+          }
+        }
+      }
+    },
+    "Replacing all will disable the conflicting secondary trigger (%@).": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全部替换将停用有冲突的第二触发键（%@）。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

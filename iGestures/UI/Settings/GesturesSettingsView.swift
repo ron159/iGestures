@@ -304,9 +304,9 @@ struct GesturesSettingsView: View {
         applicationGroupName: selectedApplicationGroup?.name,
         applicationName: selectedApplicationName
       ) { draft in
-        if let id = model.createMapping(draft) {
-          selectedMappingIDs = [id]
-        }
+        guard let id = await model.saveRecording(draft) else { return false }
+        selectedMappingIDs = [id]
+        return true
       }
     }
     .sheet(isPresented: $isPresentingPresets) {
@@ -1837,65 +1837,28 @@ private struct GestureLibraryRow: View {
 
   var body: some View {
     let canReplay = hovering && mapping.isEnabled && appearsActive && !reducesMotion
-    HStack(spacing: 12) {
-      Group {
-        let template = mapping.templates.first ?? .emptyPreview
-        if replay && canReplay {
-          AnimatedGestureTemplatePreview(template: template)
-        } else {
-          GestureTemplatePreview(template: template)
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 12) {
+        preview(canReplay: canReplay, size: CGSize(width: 76, height: 54))
+        VStack(alignment: .leading, spacing: 5) {
+          name
+          summary.lineLimit(1)
         }
+        .fixedSize(horizontal: true, vertical: false)
+        Spacer(minLength: 0)
+        controls
       }
-      .frame(width: 76, height: 54)
-      .accessibilityHidden(true)
-      .allowsHitTesting(false)
-      .opacity(mapping.isEnabled ? 1 : 0.48)
-      .animation(appearsActive ? .easeInOut(duration: 0.18) : nil, value: mapping.isEnabled)
-
-      VStack(alignment: .leading, spacing: 5) {
-        Text(mapping.name)
-          .fontWeight(.medium)
-        HStack(spacing: 6) {
-          Text(GestureActionSummary.text(for: mapping.action))
-          Text("·")
-          Text(scopeSummary(mapping.appScope))
-        }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .lineLimit(1)
-      }
-      .opacity(mapping.isEnabled ? 1 : 0.48)
-      .animation(appearsActive ? .easeInOut(duration: 0.18) : nil, value: mapping.isEnabled)
-
-      Spacer()
-
-      if let conflict = shortcutConflict {
-        Image(systemName: "exclamationmark.triangle.fill")
-          .foregroundStyle(.orange)
-          .help(conflict.localizedDescription)
-          .accessibilityLabel(conflict.localizedDescription)
-      }
-
-      Toggle(
-        "",
-        isOn: Binding(
-          get: { mapping.isEnabled },
-          set: {
-            model.setMappingEnabled(
-              id: mapping.id,
-              isEnabled: $0
-            )
+      HStack(spacing: 8) {
+        preview(canReplay: canReplay, size: CGSize(width: 42, height: 40))
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 4) {
+            name.lineLimit(2)
+            Spacer(minLength: 0)
+            controls
           }
-        )
-      )
-      .labelsHidden()
-      .modifier(AdaptiveMiniSwitchToggleModifier())
-      .accessibilityLabel(
-        String(
-          format: String(localized: "Enable gesture %@"),
-          mapping.name
-        )
-      )
+          summary.lineLimit(2)
+        }
+      }
     }
     .padding(.leading, 8)
     .padding(.trailing, 4)
@@ -1918,6 +1881,70 @@ private struct GestureLibraryRow: View {
       hovering = false
       replay = false
     }
+  }
+
+  private var name: some View {
+    Text(mapping.name)
+      .fontWeight(.medium)
+      .help(mapping.name)
+      .opacity(mapping.isEnabled ? 1 : 0.48)
+  }
+
+  private var summary: some View {
+    let text =
+      GestureActionSummary.text(for: mapping.action) + " · " + scopeSummary(mapping.appScope)
+    return Text(verbatim: text)
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .help(text)
+      .opacity(mapping.isEnabled ? 1 : 0.48)
+  }
+
+  private func preview(canReplay: Bool, size: CGSize) -> some View {
+    Group {
+      let template = mapping.templates.first ?? .emptyPreview
+      if replay && canReplay {
+        AnimatedGestureTemplatePreview(template: template)
+      } else {
+        GestureTemplatePreview(template: template)
+      }
+    }
+    .frame(width: size.width, height: size.height)
+    .accessibilityHidden(true)
+    .allowsHitTesting(false)
+    .opacity(mapping.isEnabled ? 1 : 0.48)
+    .animation(appearsActive ? .easeInOut(duration: 0.18) : nil, value: mapping.isEnabled)
+  }
+
+  @ViewBuilder
+  private var controls: some View {
+    if let conflict = shortcutConflict {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .foregroundStyle(.orange)
+        .help(conflict.localizedDescription)
+        .accessibilityLabel(conflict.localizedDescription)
+    }
+
+    Toggle(
+      "",
+      isOn: Binding(
+        get: { mapping.isEnabled },
+        set: {
+          model.setMappingEnabled(
+            id: mapping.id,
+            isEnabled: $0
+          )
+        }
+      )
+    )
+    .labelsHidden()
+    .modifier(AdaptiveMiniSwitchToggleModifier())
+    .accessibilityLabel(
+      String(
+        format: String(localized: "Enable gesture %@"),
+        mapping.name
+      )
+    )
   }
 
   private var shortcutConflict: SystemShortcutConflict? {
@@ -2008,7 +2035,7 @@ private struct GestureMappingInspector: View {
         applicationGroupName: applicationGroupName,
         applicationName: applicationName
       ) { draft in
-        model.updateMapping(id: mapping.id, with: draft)
+        await model.saveRecording(draft, replacing: mapping.id) != nil
       }
     }
     .sheet(isPresented: $isEditingAction) {
@@ -2425,7 +2452,10 @@ private struct GestureMappingInspector: View {
         (triggerButtonName(button), button)
       }
     )
-    if let customButton = mapping.triggerButton,
+    if mapping.inputVariant == .draw {
+      options.append((String(localized: "Trackpad Modifier Gesture"), .trackpad))
+    }
+    if let customButton = mapping.triggerButton, customButton != .trackpad,
       !GestureTriggerButton.commonPresets.contains(customButton)
     {
       options.append((triggerButtonName(customButton), customButton))
@@ -2444,12 +2474,6 @@ private struct GestureMappingInspector: View {
         id: mapping.id,
         triggerButton: button
       )
-      if mapping.deviceScope == .trackpad {
-        model.setMappingDeviceScope(
-          id: mapping.id,
-          deviceScope: .mouse(identifier: nil)
-        )
-      }
     }
     .frame(width: 170, alignment: .leading)
   }
@@ -2472,37 +2496,54 @@ private struct GestureMappingInspector: View {
   }
 
   private var mappingInputVariantMenu: some View {
-    SettingsAlignedSelectionMenu(
-      title: inputVariantName(mapping.inputVariant),
-      selection: mapping.inputVariant,
-      options: [
-        (String(localized: "Draw Gesture"), .draw),
-        (
-          String(localized: "Double Click"),
-          .doubleClick(maximumInterval: 0.5)
-        ),
-        (
-          String(localized: "Long Press"),
-          .longPress(minimumDuration: 0.6)
-        ),
-        (
-          String(localized: "Hold Button + Scroll Up"),
-          .scrollWheel(direction: .up)
-        ),
-        (
-          String(localized: "Hold Button + Scroll Down"),
-          .scrollWheel(direction: .down)
-        ),
-        (
-          String(localized: "Hold Button + Scroll Either Way"),
-          .scrollWheel(direction: .either)
-        ),
-      ]
-    ) { variant in
-      model.setMappingInputVariant(
-        id: mapping.id,
-        inputVariant: variant
-      )
+    let trigger = mapping.triggerButton ?? model.triggerButton
+    return VStack(alignment: .leading, spacing: 4) {
+      SettingsAlignedSelectionMenu(
+        title: inputVariantName(mapping.inputVariant),
+        selection: mapping.inputVariant,
+        options: [
+          (String(localized: "Draw Gesture"), .draw),
+          (
+            String(localized: "Double Click"),
+            .doubleClick(maximumInterval: 0.5)
+          ),
+          (
+            String(localized: "Long Press"),
+            .longPress(minimumDuration: 0.6)
+          ),
+          (
+            String(localized: "Hold Button + Scroll Up"),
+            .scrollWheel(direction: .up)
+          ),
+          (
+            String(localized: "Hold Button + Scroll Down"),
+            .scrollWheel(direction: .down)
+          ),
+          (
+            String(localized: "Hold Button + Scroll Either Way"),
+            .scrollWheel(direction: .either)
+          ),
+        ].filter { $0.1 == .draw || trigger.supportsDirectActions }
+      ) { variant in
+        model.setMappingInputVariant(
+          id: mapping.id,
+          inputVariant: variant
+        )
+      }
+      if !trigger.supports(mapping.inputVariant, device: mapping.deviceScope) {
+        Text(AppModel.incompatibleTriggerMessage)
+          .font(.caption)
+          .foregroundStyle(.orange)
+      } else if !trigger.supportsDirectActions {
+        Text(String(localized: "Keyboard and trackpad triggers support drawing only."))
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      if trigger == .trackpad, !model.isTrackpadGestureEnabled {
+        Text(String(localized: "Enable trackpad gestures in Settings to use this trigger."))
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
     }
   }
 
@@ -2618,8 +2659,10 @@ private struct GestureMappingInspector: View {
     var options: [(title: String, value: InputDeviceScope)] = [
       (String(localized: "Any Device"), .any),
       (String(localized: "Mouse"), .mouse(identifier: nil)),
-      (String(localized: "Trackpad"), .trackpad),
     ]
+    if mapping.inputVariant == .draw {
+      options.append((String(localized: "Trackpad"), .trackpad))
+    }
     if case .mouse(let identifier?) = mapping.deviceScope {
       options.append((identifier, .mouse(identifier: identifier)))
     }
@@ -2888,7 +2931,7 @@ private func scopeSummary(_ scope: AppScope) -> String {
   }
 }
 
-private struct GestureContextConditionEditor: View {
+struct GestureContextConditionEditor: View {
   private enum ModifierMode: String, CaseIterable, Identifiable {
     case any
     case required
@@ -2964,6 +3007,11 @@ private struct GestureContextConditionEditor: View {
             String(localized: "Display IDs separated by commas"),
             text: $displayIDsText
           )
+          if parsedDisplayIDs == nil {
+            Text(String(localized: "Enter valid numeric display IDs separated by commas."))
+              .font(.caption)
+              .foregroundStyle(.red)
+          }
           HStack {
             Text(
               String(
@@ -3041,12 +3089,14 @@ private struct GestureContextConditionEditor: View {
         .adaptiveGlassButtonStyle()
 
         Button(String(localized: "Save")) {
+          guard let parsedDisplayIDs else { return }
           var updated = condition
           updated.displayIDs = parsedDisplayIDs
           updated.connectedDeviceIdentifiers = parsedDeviceIdentifiers
           onSave(updated)
           dismiss()
         }
+        .disabled(parsedDisplayIDs == nil)
         .adaptiveGlassButtonStyle(prominent: true)
         .keyboardShortcut(.defaultAction)
       }
@@ -3092,14 +3142,20 @@ private struct GestureContextConditionEditor: View {
     )
   }
 
-  private var parsedDisplayIDs: [UInt32] {
-    Array(
-      Set(
-        displayIDsText.split(whereSeparator: {
-          $0 == "," || $0.isWhitespace
-        }).compactMap { UInt32($0) }
-      )
-    ).sorted()
+  private var parsedDisplayIDs: [UInt32]? {
+    Self.parseDisplayIDs(displayIDsText)
+  }
+
+  static func parseDisplayIDs(_ text: String) -> [UInt32]? {
+    if text.allSatisfy(\.isWhitespace) { return [] }
+    let parts = text.split { $0 == "," || $0 == "，" || $0.isWhitespace }
+    guard !parts.isEmpty else { return nil }
+    var identifiers = Set<UInt32>()
+    for part in parts {
+      guard let identifier = UInt32(part) else { return nil }
+      identifiers.insert(identifier)
+    }
+    return identifiers.sorted()
   }
 
   private var parsedDeviceIdentifiers: [String] {

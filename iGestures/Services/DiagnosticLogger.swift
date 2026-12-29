@@ -251,7 +251,7 @@ public final class DiagnosticLogger: @unchecked Sendable {
       }
       guard persistenceEnabled, let fileStore else { return }
       do {
-        try fileStore.append(event)
+        try fileStore.append([event])
       } catch {
         unifiedLogger.error("diagnostics.persistence_failed")
       }
@@ -259,14 +259,12 @@ public final class DiagnosticLogger: @unchecked Sendable {
   }
 
   public func setPersistenceEnabled(_ enabled: Bool) {
-    queue.sync { [self] in
+    queue.async { [self] in
       let wasEnabled = persistenceEnabled
       persistenceEnabled = enabled
       if enabled, !wasEnabled, let fileStore {
         do {
-          for event in events {
-            try fileStore.append(event)
-          }
+          try fileStore.append(events)
         } catch {
           unifiedLogger.error("diagnostics.persistence_failed")
         }
@@ -274,6 +272,10 @@ public final class DiagnosticLogger: @unchecked Sendable {
         try? fileStore?.clear()
       }
     }
+  }
+
+  public func flush() {
+    queue.sync {}
   }
 
   public func clear() {
@@ -290,7 +292,7 @@ public final class DiagnosticLogger: @unchecked Sendable {
     try queue.sync {
       let persistedEvents = try fileStore?.loadEvents() ?? []
       var eventsByID = Dictionary(
-        uniqueKeysWithValues: persistedEvents.map { ($0.id, $0) }
+        persistedEvents.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest }
       )
       for event in events {
         eventsByID[event.id] = event
@@ -374,12 +376,34 @@ private final class DiagnosticLogFileStore {
     decoder.dateDecodingStrategy = .iso8601
   }
 
-  func append(_ event: DiagnosticEvent) throws {
+  func append(_ events: [DiagnosticEvent]) throws {
+    guard !events.isEmpty else { return }
     try ensureDirectoryExists()
     try removeExpiredFiles()
-    var line = try encoder.encode(event)
-    line.append(0x0A)
-    try rotateIfNeeded(adding: line.count)
+    var size = 0
+    if fileManager.fileExists(atPath: currentFileURL.path) {
+      let attributes = try fileManager.attributesOfItem(atPath: currentFileURL.path)
+      size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+    }
+    var batch = Data()
+    for event in events {
+      let line = try encoder.encode(event)
+      if size > 0 && size + line.count + 1 > maximumFileSize {
+        if !batch.isEmpty {
+          try write(batch)
+          batch.removeAll(keepingCapacity: true)
+        }
+        try rotate()
+        size = 0
+      }
+      batch.append(line)
+      batch.append(0x0A)
+      size += line.count + 1
+    }
+    try write(batch)
+  }
+
+  private func write(_ batch: Data) throws {
     let currentURL = currentFileURL
     if !fileManager.fileExists(atPath: currentURL.path) {
       guard
@@ -398,7 +422,7 @@ private final class DiagnosticLogFileStore {
     let handle = try FileHandle(forWritingTo: currentURL)
     defer { try? handle.close() }
     try handle.seekToEnd()
-    try handle.write(contentsOf: line)
+    try handle.write(contentsOf: batch)
   }
 
   func loadEvents() throws -> [DiagnosticEvent] {
@@ -464,16 +488,7 @@ private final class DiagnosticLogFileStore {
     )
   }
 
-  private func rotateIfNeeded(adding byteCount: Int) throws {
-    guard fileManager.fileExists(atPath: currentFileURL.path) else {
-      return
-    }
-    let attributes = try fileManager.attributesOfItem(
-      atPath: currentFileURL.path
-    )
-    let currentSize = (attributes[.size] as? NSNumber)?.intValue ?? 0
-    guard currentSize + byteCount > maximumFileSize else { return }
-
+  private func rotate() throws {
     if maximumArchivedFiles == 0 {
       try fileManager.removeItem(at: currentFileURL)
       return

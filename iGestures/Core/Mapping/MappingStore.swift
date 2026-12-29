@@ -1,4 +1,10 @@
+import CryptoKit
 import Foundation
+
+// A newer format may change the entire payload, including required keys.
+struct StoredSchemaHeader: Decodable {
+  let schemaVersion: Int
+}
 
 public struct MappingStoreLimits: Equatable, Sendable {
   public let maximumFileSize: Int
@@ -70,8 +76,10 @@ public enum MappingStoreError: Error, Equatable, Sendable {
   case invalidNamedAction
   case cyclicNamedAction
   case invalidInputVariant
+  case incompatibleTrigger
   case invalidContextCondition
   case invalidData
+  case importPreviewOutdated
   case recoveryFailed
   case fileSystemFailure
 }
@@ -85,6 +93,8 @@ public enum MappingImportConflict: Equatable, Sendable {
   case changedStableID(UUID)
   case similarGesture(existingID: UUID, importedID: UUID)
   case changedConfigurationSetID(UUID)
+  case applicationGroup(String)
+  case secondaryTrigger(GestureTriggerButton, onMerge: Bool, onReplace: Bool)
   case changedNamedActionID(UUID)
   case configurationSetName(String)
   case namedActionName(String)
@@ -185,12 +195,21 @@ private struct ConfigurationImportUndoArchive:
 {
   let gestureDatabase: GestureDatabase
   let settings: AppSettingsSnapshot?
+  let importedDigest: Data?
 }
 
-private struct DecodedImportConfiguration {
+private struct DecodedImportConfiguration: Sendable {
   let gestureDatabase: GestureDatabase
   let settings: AppSettingsSnapshot?
   let packName: String?
+}
+
+struct PreparedMappingImport: Sendable {
+  let preview: MappingImportPreview
+  fileprivate let original: GestureDatabase
+  fileprivate let secondaryTrigger: GestureTriggerButton?
+  fileprivate let merged: GestureDatabase
+  fileprivate let source: DecodedImportConfiguration
 }
 
 public actor MappingStore {
@@ -265,12 +284,17 @@ public actor MappingStore {
       )
       return database
     } catch {
-      guard fileManager.fileExists(atPath: backupURL.path) else {
-        throw normalize(error)
+      switch normalize(error) {
+      case .unsupportedSchema, .fileTooLarge, .fileSystemFailure:
+        throw error
+      default:
+        guard fileManager.fileExists(atPath: backupURL.path) else { throw error }
       }
       do {
         let backupData = try readData(at: backupURL)
         let recovered = try decodeAndValidate(backupData)
+        try fileManager.copyItem(
+          at: fileURL, to: fileURL.appendingPathExtension("damaged-\(UUID().uuidString)"))
         try writePrimary(backupData, preserveCurrentAsBackup: false)
         database = recovered
         return recovered
@@ -289,7 +313,14 @@ public actor MappingStore {
   }
 
   public func save(_ newDatabase: GestureDatabase) throws {
-    try validate(newDatabase)
+    try validateInputChanges(newDatabase, preserving: database)
+    try persist(newDatabase)
+    // Restoring the pre-import snapshot would now erase an unrelated edit.
+    try? removeIfPresent(importUndoURL)
+  }
+
+  private func persist(_ newDatabase: GestureDatabase) throws {
+    try validateContents(newDatabase)
     let data = try encode(newDatabase)
     try writePrimary(data, preserveCurrentAsBackup: true)
     database = newDatabase
@@ -305,14 +336,14 @@ public actor MappingStore {
   }
 
   public func exportData() throws -> Data {
-    try validate(database)
+    try validateContents(database)
     return try encode(database)
   }
 
   public func exportConfiguration(
     settings: AppSettingsSnapshot
   ) throws -> Data {
-    try validate(database)
+    try validateContents(database)
     return try encode(
       IGesturesConfigurationArchive(
         gestureDatabase: database,
@@ -401,8 +432,40 @@ public actor MappingStore {
       imported.gestureDatabase,
       mode: mode,
       includesSettings: imported.settings != nil,
+      secondaryTrigger: imported.settings?.secondaryTriggerButton,
       packName: imported.packName
     ).preview
+  }
+
+  func prepareImport(
+    from sourceURL: URL, secondaryTrigger: GestureTriggerButton?
+  ) throws -> PreparedMappingImport {
+    let source = try decodeImportConfiguration(readData(at: sourceURL))
+    let plan = makeImportPlan(
+      source.gestureDatabase, mode: .merge, includesSettings: source.settings != nil,
+      secondaryTrigger: source.settings == nil
+        ? secondaryTrigger : source.settings?.secondaryTriggerButton,
+      packName: source.packName)
+    return PreparedMappingImport(
+      preview: plan.preview, original: database, secondaryTrigger: secondaryTrigger,
+      merged: plan.database, source: source)
+  }
+
+  func importConfiguration(
+    _ prepared: PreparedMappingImport, mode: MappingImportMode,
+    currentSettings: AppSettingsSnapshot
+  ) throws -> ConfigurationImportResult {
+    guard database == prepared.original,
+      prepared.source.settings != nil
+        || prepared.secondaryTrigger == currentSettings.secondaryTriggerButton
+    else { throw MappingStoreError.importPreviewOutdated }
+    // Both choices use the reviewed data, even when a synced file changes on disk.
+    let selected =
+      mode == .merge
+      ? prepared.merged
+      : makeImportPlan(prepared.source.gestureDatabase, mode: .replace).database
+    return try commitConfiguration(
+      selected, settings: prepared.source.settings, currentSettings: currentSettings)
   }
 
   public func importData(
@@ -417,7 +480,7 @@ public actor MappingStore {
       mode: mode,
       packName: imported.packName
     )
-    try commitImport(plan.database, undoData: encode(database))
+    try commitImport(plan.database, previousSettings: nil)
     return plan.database
   }
 
@@ -435,23 +498,41 @@ public actor MappingStore {
       includesSettings: imported.settings != nil,
       packName: imported.packName
     )
-    let undoArchive = ConfigurationImportUndoArchive(
-      gestureDatabase: database,
-      settings: imported.settings == nil ? nil : currentSettings
-    )
-    try commitImport(plan.database, undoData: encode(undoArchive))
-    return ConfigurationImportResult(gestureDatabase: plan.database, settings: imported.settings)
+    return try commitConfiguration(
+      plan.database, settings: imported.settings, currentSettings: currentSettings)
   }
 
-  private func commitImport(_ imported: GestureDatabase, undoData: Data) throws {
-    try validate(imported)
+  private func commitConfiguration(
+    _ selected: GestureDatabase, settings: AppSettingsSnapshot?,
+    currentSettings: AppSettingsSnapshot
+  ) throws -> ConfigurationImportResult {
+    let trigger = settings?.triggerButton ?? currentSettings.triggerButton
+    try commitImport(
+      selected, previousSettings: settings == nil ? nil : currentSettings, defaultTrigger: trigger)
+    return ConfigurationImportResult(gestureDatabase: selected, settings: settings)
+  }
+
+  private func commitImport(
+    _ imported: GestureDatabase, previousSettings: AppSettingsSnapshot?,
+    defaultTrigger: GestureTriggerButton? = nil
+  ) throws {
+    let changedTrigger =
+      previousSettings != nil && previousSettings?.triggerButton != defaultTrigger
+    try validate(
+      imported, defaultTrigger: defaultTrigger, preserving: changedTrigger ? nil : database)
+    let data = try encode(imported)
+    let undoData = try encode(
+      ConfigurationImportUndoArchive(
+        gestureDatabase: database, settings: previousSettings,
+        importedDigest: Data(SHA256.hash(data: data))))
     try ensureDirectoryExists()
     let previous =
       fileManager.fileExists(atPath: importUndoURL.path)
       ? try Data(contentsOf: importUndoURL) : nil
     try undoData.write(to: importUndoURL, options: .atomic)
     do {
-      try save(imported)
+      try writePrimary(data, preserveCurrentAsBackup: true, expectedCurrent: database)
+      database = imported
     } catch {
       if let previous {
         try previous.write(to: importUndoURL, options: .atomic)
@@ -463,43 +544,49 @@ public actor MappingStore {
   }
 
   public func canUndoLastImport() -> Bool {
-    fileManager.fileExists(atPath: importUndoURL.path)
+    (try? verifiedUndoArchive()) != nil
+  }
+
+  private func verifiedUndoArchive() throws -> ConfigurationImportUndoArchive {
+    guard fileManager.fileExists(atPath: importUndoURL.path) else {
+      throw MappingStoreError.fileSystemFailure
+    }
+    let data = try readData(at: importUndoURL)
+    let archive: ConfigurationImportUndoArchive
+    if let decoded = try? JSONDecoder().decode(ConfigurationImportUndoArchive.self, from: data) {
+      try validateContents(decoded.gestureDatabase)
+      archive = decoded
+    } else {
+      archive = ConfigurationImportUndoArchive(
+        gestureDatabase: try decodeAndValidate(data), settings: nil, importedDigest: nil)
+    }
+    if let digest = archive.importedDigest {
+      // Also guard against externally replaced files or a stale undo file
+      // left behind by an interrupted save.
+      guard Data(SHA256.hash(data: try readData(at: fileURL))) == digest else {
+        throw MappingStoreError.importPreviewOutdated
+      }
+    } else {
+      // Legacy imports kept no fingerprint. Their immediate backup must
+      // still be the pre-import library.
+      guard try decodeAndValidate(readData(at: backupURL)) == archive.gestureDatabase else {
+        throw MappingStoreError.importPreviewOutdated
+      }
+    }
+    return archive
   }
 
   public func undoLastImport() throws -> GestureDatabase {
     try undoConfigurationImport().gestureDatabase
   }
 
-  public func undoConfigurationImport() throws
-    -> ConfigurationImportResult
-  {
-    guard fileManager.fileExists(atPath: importUndoURL.path) else {
-      throw MappingStoreError.fileSystemFailure
-    }
-    let data = try readData(at: importUndoURL)
-    let restored: ConfigurationImportResult
-    if let archive = try? JSONDecoder().decode(
-      ConfigurationImportUndoArchive.self,
-      from: data
-    ) {
-      try validate(archive.gestureDatabase)
-      restored = ConfigurationImportResult(
-        gestureDatabase: archive.gestureDatabase,
-        settings: archive.settings
-      )
-    } else {
-      restored = ConfigurationImportResult(
-        gestureDatabase: try decodeAndValidate(data),
-        settings: nil
-      )
-    }
-    try save(restored.gestureDatabase)
-    do {
-      try fileManager.removeItem(at: importUndoURL)
-    } catch {
-      throw MappingStoreError.fileSystemFailure
-    }
-    return restored
+  public func undoConfigurationImport() throws -> ConfigurationImportResult {
+    let archive = try verifiedUndoArchive()
+    let data = try encode(archive.gestureDatabase)
+    try writePrimary(data, preserveCurrentAsBackup: true, expectedCurrent: database)
+    database = archive.gestureDatabase
+    try? removeIfPresent(importUndoURL)
+    return ConfigurationImportResult(gestureDatabase: database, settings: archive.settings)
   }
 
   public func exportData(to destinationURL: URL) throws {
@@ -574,9 +661,14 @@ public actor MappingStore {
         from: data
       )
     } catch {
+      if let header = try? JSONDecoder().decode(StoredSchemaHeader.self, from: data),
+        !(1...GestureDatabase.currentSchemaVersion).contains(header.schemaVersion)
+      {
+        throw MappingStoreError.unsupportedSchema(found: header.schemaVersion)
+      }
       throw MappingStoreError.invalidData
     }
-    try validate(decoded)
+    try validateContents(decoded)
     return decoded
   }
 
@@ -635,6 +727,7 @@ public actor MappingStore {
     _ imported: GestureDatabase,
     mode: MappingImportMode,
     includesSettings: Bool = false,
+    secondaryTrigger: GestureTriggerButton? = nil,
     packName: String? = nil
   ) -> (
     database: GestureDatabase,
@@ -712,7 +805,7 @@ public actor MappingStore {
         }
         continue
       }
-      if let similar = similarMapping(to: mapping) {
+      if mode == .merge, let similar = similarMapping(to: mapping) {
         conflicts.append(
           .similarGesture(
             existingID: similar.id,
@@ -743,12 +836,29 @@ public actor MappingStore {
     let plannedNamedActions: [NamedGestureAction]
     switch mode {
     case .merge:
-      let existingGroupIDs = Set(database.applicationGroups.map(\.id))
-      plannedGroups =
-        database.applicationGroups
-        + imported.applicationGroups.filter {
-          !existingGroupIDs.contains($0.id)
+      let existingGroups = Dictionary(
+        uniqueKeysWithValues: database.applicationGroups.map { ($0.id, $0) })
+      let groupedApps = Set(database.applicationGroups.flatMap(\.bundleIdentifiers))
+      var groups = database.applicationGroups
+      for group in imported.applicationGroups {
+        if let existing = existingGroups[group.id],
+          Set(existing.bundleIdentifiers) == Set(group.bundleIdentifiers)
+        {
+          continue
         }
+        if existingGroups[group.id] != nil || !groupedApps.isDisjoint(with: group.bundleIdentifiers)
+        {
+          // Group membership is exclusive. Keep the validated imported scope directly instead.
+          conflicts.append(.applicationGroup(group.name))
+          for index in database.mappings.count..<normalized.count
+          where normalized[index].applicationGroupID == group.id {
+            normalized[index].applicationGroupID = nil
+          }
+        } else {
+          groups.append(group)
+        }
+      }
+      plannedGroups = groups
       plannedApplications = normalizedBundleIdentifiers(
         database.managedApplicationBundleIdentifiers
           + imported.managedApplicationBundleIdentifiers
@@ -759,20 +869,24 @@ public actor MappingStore {
           ($0.id, $0)
         }
       )
-      for item in imported.configurationSets
-      where existingConfigurationSetsByID[item.id] != nil
-        && existingConfigurationSetsByID[item.id] != item
-      {
-        conflicts.append(.changedConfigurationSetID(item.id))
-      }
       var configurationSetNames = Set(
         database.configurationSets.map {
           normalizedComparableName($0.name)
         }
       )
       var additionalConfigurationSets: [GestureConfigurationSet] = []
-      for var item in imported.configurationSets
-      where existingConfigurationSetsByID[item.id] == nil {
+      for var item in imported.configurationSets {
+        if let existing = existingConfigurationSetsByID[item.id] {
+          guard existing != item else { continue }
+          conflicts.append(.changedConfigurationSetID(item.id))
+          let sourceID = item.id
+          guard additions.contains(where: { $0.configurationSetID == sourceID }) else { continue }
+          item = GestureConfigurationSet(name: item.name, isEnabled: item.isEnabled)
+          for index in database.mappings.count..<normalized.count
+          where normalized[index].configurationSetID == sourceID {
+            normalized[index].configurationSetID = item.id
+          }
+        }
         if configurationSetNames.contains(
           normalizedComparableName(item.name)
         ) {
@@ -787,36 +901,8 @@ public actor MappingStore {
       }
       plannedConfigurationSets =
         database.configurationSets + additionalConfigurationSets
-      let existingNamedActionsByID = Dictionary(
-        uniqueKeysWithValues: database.namedActions.map { ($0.id, $0) }
-      )
-      for item in safeImportedNamedActions
-      where existingNamedActionsByID[item.id] != nil
-        && existingNamedActionsByID[item.id] != item
-      {
-        conflicts.append(.changedNamedActionID(item.id))
-      }
-      var namedActionNames = Set(
-        database.namedActions.map {
-          normalizedComparableName($0.name)
-        }
-      )
-      var additionalNamedActions: [NamedGestureAction] = []
-      for var item in safeImportedNamedActions
-      where existingNamedActionsByID[item.id] == nil {
-        if namedActionNames.contains(
-          normalizedComparableName(item.name)
-        ) {
-          conflicts.append(.namedActionName(item.name))
-          item.name = uniqueImportedName(
-            item.name,
-            existingNames: namedActionNames
-          )
-        }
-        namedActionNames.insert(normalizedComparableName(item.name))
-        additionalNamedActions.append(item)
-      }
-      plannedNamedActions = database.namedActions + additionalNamedActions
+      plannedNamedActions = mergeNamedActions(
+        safeImportedNamedActions, mappings: &normalized, conflicts: &conflicts)
     case .replace:
       plannedGroups = imported.applicationGroups
       plannedApplications = imported.managedApplicationBundleIdentifiers
@@ -834,6 +920,13 @@ public actor MappingStore {
       configurationSets: plannedConfigurationSets,
       namedActions: plannedNamedActions
     )
+    if let secondaryTrigger {
+      let merge = mode == .merge && normalized.contains { $0.triggerButton == secondaryTrigger }
+      let replace = safeImportedMappings.contains { $0.triggerButton == secondaryTrigger }
+      if merge || replace {
+        conflicts.append(.secondaryTrigger(secondaryTrigger, onMerge: merge, onReplace: replace))
+      }
+    }
     let preview = MappingImportPreview(
       schemaVersion: imported.schemaVersion,
       importedMappingCount: imported.mappings.count,
@@ -861,6 +954,71 @@ public actor MappingStore {
       packName: packName
     )
     return (plannedDatabase, preview)
+  }
+
+  private func mergeNamedActions(
+    _ imported: [NamedGestureAction], mappings: inout [GestureMapping],
+    conflicts: inout [MappingImportConflict]
+  ) -> [NamedGestureAction] {
+    let local = Dictionary(uniqueKeysWithValues: database.namedActions.map { ($0.id, $0) })
+    let incoming = Dictionary(uniqueKeysWithValues: imported.map { ($0.id, $0) })
+    var names = Set(database.namedActions.map { normalizedComparableName($0.name) })
+    var resolved: [UUID: NamedGestureAction] = [:]
+
+    // The imported graph was checked for cycles. Resolve children first so that
+    // an unchanged parent referring to a changed child also gets a distinct ID.
+    func resolve(_ id: UUID) -> UUID {
+      if let existing = resolved[id] { return existing.id }
+      guard var item = incoming[id] else { return id }
+      item.action = remap(item.action)
+      if let existing = local[id] {
+        if existing == item {
+          resolved[id] = existing
+          return id
+        }
+        conflicts.append(.changedNamedActionID(id))
+        item = NamedGestureAction(
+          name: item.name, action: item.action, isEnabled: item.isEnabled,
+          allowsAppIntent: item.allowsAppIntent)
+      }
+      if names.contains(normalizedComparableName(item.name)) {
+        conflicts.append(.namedActionName(item.name))
+        item.name = uniqueImportedName(item.name, existingNames: names)
+      }
+      names.insert(normalizedComparableName(item.name))
+      resolved[id] = item
+      return item.id
+    }
+
+    func remap(_ action: GestureAction) -> GestureAction {
+      switch action {
+      case .namedAction(let id):
+        return .namedAction(resolve(id))
+      case .sequence(var sequence):
+        for index in sequence.steps.indices {
+          sequence.steps[index].action = remap(sequence.steps[index].action)
+        }
+        if case .fallback(let fallback) = sequence.failurePolicy {
+          sequence.failurePolicy = .fallback(remap(fallback))
+        }
+        return .sequence(sequence)
+      default:
+        return action
+      }
+    }
+
+    for index in database.mappings.count..<mappings.count {
+      mappings[index].action = remap(mappings[index].action)
+      mappings[index].secondaryAction = mappings[index].secondaryAction.map(remap)
+    }
+    for item in imported where local[item.id] == nil {
+      _ = resolve(item.id)
+    }
+    return database.namedActions
+      + imported.compactMap { item in
+        guard let copy = resolved[item.id], local[copy.id] == nil else { return nil }
+        return copy
+      }
   }
 
   private func similarMapping(
@@ -1023,6 +1181,32 @@ public actor MappingStore {
   }
 
   public nonisolated func validate(
+    _ database: GestureDatabase, defaultTrigger: GestureTriggerButton? = nil,
+    preserving previous: GestureDatabase? = nil
+  ) throws {
+    try validateContents(database)
+    try validateInputChanges(database, defaultTrigger: defaultTrigger, preserving: previous)
+  }
+
+  // Old versions allowed unreachable input combinations. They must remain
+  // readable and editable without being mistaken for corrupt storage.
+  private nonisolated func validateInputChanges(
+    _ database: GestureDatabase, defaultTrigger: GestureTriggerButton? = nil,
+    preserving previous: GestureDatabase?
+  ) throws {
+    for mapping in database.mappings {
+      let trigger =
+        mapping.triggerButton ?? defaultTrigger
+        ?? (mapping.deviceScope == .trackpad ? .trackpad : .right)
+      guard !trigger.supports(mapping.inputVariant, device: mapping.deviceScope) else { continue }
+      guard let old = previous?.mappings.first(where: { $0.id == mapping.id }),
+        old.triggerButton == mapping.triggerButton, old.deviceScope == mapping.deviceScope,
+        old.inputVariant == mapping.inputVariant
+      else { throw MappingStoreError.incompatibleTrigger }
+    }
+  }
+
+  private nonisolated func validateContents(
     _ database: GestureDatabase
   ) throws {
     guard database.schemaVersion == GestureDatabase.currentSchemaVersion
@@ -1447,7 +1631,8 @@ public actor MappingStore {
 
   private func writePrimary(
     _ data: Data,
-    preserveCurrentAsBackup: Bool
+    preserveCurrentAsBackup: Bool,
+    expectedCurrent: GestureDatabase? = nil
   ) throws {
     try ensureDirectoryExists()
     let directoryURL = fileURL.deletingLastPathComponent()
@@ -1468,17 +1653,20 @@ public actor MappingStore {
       try removeIfPresent(pendingURL)
       try data.write(to: pendingURL, options: .atomic)
 
-      if preserveCurrentAsBackup,
-        fileManager.fileExists(atPath: fileURL.path),
-        let existingData = try? readData(at: fileURL),
-        (try? decodeAndValidate(existingData)) != nil
-      {
+      if preserveCurrentAsBackup, fileManager.fileExists(atPath: fileURL.path) {
+        let existingData = try readData(at: fileURL)
+        let current = try decodeAndValidate(existingData)
+        if let expectedCurrent, current != expectedCurrent {
+          throw MappingStoreError.importPreviewOutdated
+        }
         try removeIfPresent(backupPendingURL)
         try existingData.write(to: backupPendingURL, options: .atomic)
         try replace(
           destination: backupURL,
           with: backupPendingURL
         )
+      } else if let expectedCurrent, expectedCurrent != .empty {
+        throw MappingStoreError.importPreviewOutdated
       }
 
       try replace(destination: fileURL, with: pendingURL)

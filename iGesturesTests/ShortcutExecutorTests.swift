@@ -180,7 +180,8 @@ final class ShortcutExecutorTests: XCTestCase {
       expectation.fulfill()
     }
 
-    await dispatcher.submit(request)
+    let result = await dispatcher.submit(request)
+    XCTAssertEqual(result, .failed(.launchFailed))
     await fulfillment(of: [expectation], timeout: 1)
   }
 
@@ -198,7 +199,7 @@ final class ShortcutExecutorTests: XCTestCase {
     await withTaskGroup(of: Void.self) { group in
       for request in requests {
         group.addTask {
-          await dispatcher.submit(request)
+          _ = await dispatcher.submit(request)
         }
       }
       await group.waitForAll()

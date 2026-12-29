@@ -263,6 +263,166 @@ final class MappingStoreTests: XCTestCase {
     XCTAssertEqual(reloaded, database)
   }
 
+  func testFuturePrimarySurvivesLoadAndSaveEvenWithValidBackup() async throws {
+    let store = MappingStore(directoryURL: directoryURL)
+    let current = try makeDatabase(name: "Local")
+    try await store.save(current)
+    try await store.save(.empty)
+    let backup = try Data(contentsOf: store.backupURL)
+    for payload in [#"{"schemaVersion":99,"mappings":[]}"#, #"{"schemaVersion":99,"new":{}}"#] {
+      let future = Data(payload.utf8)
+      try future.write(to: store.fileURL)
+      let reopened = MappingStore(directoryURL: directoryURL)
+      do {
+        _ = try await reopened.load()
+        XCTFail("Expected unsupported schema")
+      } catch MappingStoreError.unsupportedSchema(found: 99) {}
+      do {
+        try await reopened.save(current)
+        XCTFail("Must not overwrite a newer database")
+      } catch MappingStoreError.unsupportedSchema(found: 99) {}
+      XCTAssertEqual(try Data(contentsOf: store.fileURL), future)
+      XCTAssertEqual(try Data(contentsOf: store.backupURL), backup)
+    }
+  }
+
+  func testEditingAfterImportInvalidatesUndoAcrossRelaunch() async throws {
+    let store = MappingStore(directoryURL: directoryURL)
+    let source = directoryURL.appendingPathComponent("import.json")
+    try JSONEncoder().encode(makeDatabase(name: "Imported")).write(to: source)
+    var updated = try await store.importData(from: source)
+    updated.mappings[0].name = "Manual edit"
+    try await store.save(updated)
+    let reopened = MappingStore(directoryURL: directoryURL)
+    _ = try await reopened.load()
+    let canUndo = await reopened.canUndoLastImport()
+    XCTAssertFalse(canUndo)
+    do {
+      _ = try await reopened.undoConfigurationImport()
+      XCTFail("Undo would discard subsequent changes")
+    } catch is MappingStoreError {}
+    let reloaded = try await reopened.load()
+    XCTAssertEqual(reloaded, updated)
+  }
+
+  func testPreparedReplaceUsesReviewedFileAndRejectsNewerLocalChanges() async throws {
+    let url = directoryURL.appendingPathComponent("shared.json")
+    let store = MappingStore(directoryURL: directoryURL)
+    let reviewed = try makeDatabase(name: "Reviewed")
+    try JSONEncoder().encode(reviewed).write(to: url)
+    let prepared = try await store.prepareImport(from: url, secondaryTrigger: nil)
+    try JSONEncoder().encode(GestureDatabase.empty).write(to: url)
+    let result = try await store.importConfiguration(
+      prepared, mode: .replace, currentSettings: AppSettingsSnapshot())
+    XCTAssertEqual(result.gestureDatabase, reviewed)
+    do {
+      _ = try await store.importConfiguration(
+        prepared, mode: .replace, currentSettings: AppSettingsSnapshot())
+      XCTFail("A stale preview must not replace unrelated edits")
+    } catch MappingStoreError.importPreviewOutdated {}
+  }
+
+  func testDiskChangesInvalidatePreviewAndStaleUndoAcrossRelaunch() async throws {
+    let store = MappingStore(directoryURL: directoryURL)
+    let url = directoryURL.appendingPathComponent("reviewed.json")
+    let current = try makeDatabase(name: "Before")
+    try await store.save(current)
+    try JSONEncoder().encode(makeDatabase(name: "Incoming")).write(to: url)
+    let imported = try await store.importData(from: url)
+    let originalUndo = try Data(contentsOf: store.importUndoURL)
+    let reopened = MappingStore(directoryURL: directoryURL)
+    _ = try await reopened.load()
+    let undoAvailable = await reopened.canUndoLastImport()
+    XCTAssertTrue(undoAvailable)
+    let prepared = try await reopened.prepareImport(from: url, secondaryTrigger: nil)
+    var edited = imported
+    edited.mappings[0].name = "External edit"
+    try await store.save(edited)
+    try originalUndo.write(to: store.importUndoURL)
+    do {
+      _ = try await reopened.importConfiguration(
+        prepared, mode: .replace, currentSettings: AppSettingsSnapshot())
+      XCTFail("An external edit must invalidate the preview")
+    } catch MappingStoreError.importPreviewOutdated {}
+    XCTAssertEqual(try Data(contentsOf: store.importUndoURL), originalUndo)
+    let reloaded = try await reopened.load()
+    XCTAssertEqual(reloaded, edited)
+    let canUndo = await reopened.canUndoLastImport()
+    XCTAssertFalse(canUndo)
+    do {
+      _ = try await reopened.undoConfigurationImport()
+      XCTFail("A stale undo file must not roll back the external edit")
+    } catch MappingStoreError.importPreviewOutdated {}
+    let latest = try await store.load()
+    XCTAssertEqual(latest, edited)
+  }
+
+  func testChangingSecondaryTriggerAfterPreviewRequiresNewReview() async throws {
+    let store = MappingStore(directoryURL: directoryURL)
+    let url = directoryURL.appendingPathComponent("reviewed.json")
+    var incoming = try makeDatabase(name: "Incoming")
+    incoming.mappings[0].triggerButton = .middle
+    try JSONEncoder().encode(incoming).write(to: url)
+    let prepared = try await store.prepareImport(from: url, secondaryTrigger: nil)
+    do {
+      _ = try await store.importConfiguration(
+        prepared, mode: .merge,
+        currentSettings: AppSettingsSnapshot(secondaryTriggerButton: .middle))
+      XCTFail("A new secondary conflict must invalidate the preview")
+    } catch MappingStoreError.importPreviewOutdated {}
+    XCTAssertFalse(FileManager.default.fileExists(atPath: store.fileURL.path))
+  }
+
+  func testPreviewDistinguishesReplaceOnlyTriggerConflicts() async throws {
+    let store = MappingStore(directoryURL: directoryURL)
+    var incoming = try makeDatabase(name: "Input")
+    try await store.save(incoming)
+    incoming.mappings[0].triggerButton = .middle
+    let url = directoryURL.appendingPathComponent("import.json")
+    try JSONEncoder().encode(incoming).write(to: url)
+    let prepared = try await store.prepareImport(from: url, secondaryTrigger: .middle)
+    XCTAssertTrue(
+      prepared.preview.conflicts.contains(
+        .secondaryTrigger(.middle, onMerge: false, onReplace: true)))
+  }
+
+  func testMergeKeepsImportedScopeAndNestedActionsOnIDCollision() async throws {
+    let store = MappingStore(directoryURL: directoryURL)
+    let localGroup = GestureApplicationGroup(name: "Apps", bundleIdentifiers: ["app.local"])
+    let localAction = NamedGestureAction(name: "Position", action: .window(.leftHalf))
+    let parent = NamedGestureAction(name: "Layout", action: .namedAction(localAction.id))
+    let localSet = GestureConfigurationSet(name: "Set", isEnabled: false)
+    let local = GestureDatabase(
+      mappings: [], applicationGroups: [localGroup], configurationSets: [localSet],
+      namedActions: [parent, localAction])
+    try await store.save(local)
+    var incoming = local
+    incoming.applicationGroups[0].bundleIdentifiers = ["app.remote"]
+    incoming.namedActions[1].action = .window(.rightHalf)
+    incoming.configurationSets[0].isEnabled = true
+    var rule = try makeDatabase(name: "Remote").mappings[0]
+    rule.appScope = .only(["app.remote"])
+    rule.applicationGroupID = localGroup.id
+    rule.configurationSetID = localSet.id
+    rule.action = .namedAction(parent.id)
+    rule.secondaryAction = .namedAction(localAction.id)
+    incoming.mappings = [rule]
+    let url = directoryURL.appendingPathComponent("shared.json")
+    try JSONEncoder().encode(incoming).write(to: url)
+    let preview = try await store.previewImport(from: url)
+    XCTAssertGreaterThanOrEqual(preview.conflicts.count, 3)
+    let merged = try await store.importData(from: url)
+    XCTAssertEqual(merged.applicationGroups.first, localGroup)
+    XCTAssertEqual(merged.namedActions.first, parent)
+    XCTAssertEqual(merged.configurationSets.first, localSet)
+    let compiled = try XCTUnwrap(merged.compiledSnapshot.mappings.first)
+    XCTAssertEqual(compiled.appScope, .only(["app.remote"]))
+    XCTAssertEqual(compiled.action, .window(.rightHalf))
+    XCTAssertEqual(compiled.secondaryAction, .window(.rightHalf))
+    let repeated = try await store.importData(from: url)
+    XCTAssertEqual(repeated, merged)
+  }
+
   func testCorruptPrimaryRecoversLastSuccessfulBackup() async throws {
     let first = try makeDatabase(name: "First")
     let second = try makeDatabase(name: "Second")

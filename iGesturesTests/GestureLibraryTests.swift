@@ -3,6 +3,23 @@ import XCTest
 @testable import iGestures
 
 final class GestureLibraryTests: XCTestCase {
+  func testRetrainingOnlyReplacesRecordedFields() throws {
+    let set = GestureConfigurationSet(name: "Inactive", isEnabled: false)
+    var mapping = GestureMapping(
+      name: "Limited", templates: [try makeTemplate(angle: 0)], action: .window(.leftHalf),
+      secondaryAction: .window(.rightHalf), category: "Window", repeatModeEnabled: true,
+      configurationSetID: set.id, requiredChordButtons: [.middle],
+      inputVariant: .longPress(minimumDuration: 0.6),
+      contextCondition: .init(requiredModifiers: 0x10_0000, displayIDs: [123]))
+    var library = GestureLibrary(database: .init(mappings: [mapping], configurationSets: [set]))
+    var draft = GestureMappingDraft(mapping: mapping)
+    draft.templates = [try makeTemplate(angle: 1)]
+    try library.update(id: mapping.id, with: draft)
+    mapping.templates = draft.templates
+    XCTAssertEqual(library.database.mappings, [mapping])
+    XCTAssertTrue(library.database.compiledSnapshot.mappings.isEmpty)
+  }
+
   func testCreateUpdateMoveAndDeleteKeepPrioritiesDense() throws {
     let template = try makeTemplate(angle: 0)
     var library = GestureLibrary()

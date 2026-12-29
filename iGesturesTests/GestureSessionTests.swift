@@ -751,3 +751,226 @@ private final class CountingTestFrontmostAppProvider:
     }
   }
 }
+
+@MainActor
+final class GestureInputRoutingTests: XCTestCase {
+  private struct PointerProvider: FrontmostAppProviding {
+    func currentBundleID(at point: CGPoint?) -> String? {
+      point == nil ? "mock.active" : "mock.pointer"
+    }
+  }
+
+  private actor Recorder: ActionExecuting {
+    let result: ActionExecutionResult
+    private(set) var names: [String] = []
+    private var suspended: CheckedContinuation<Void, Never>?
+    private let delay: Bool
+
+    init(_ result: ActionExecutionResult = .succeeded, delay: Bool = false) {
+      self.result = result
+      self.delay = delay
+    }
+
+    func execute(_ request: ActionRequest) async -> ActionExecutionResult {
+      names.append(request.mappingName)
+      if delay && names.count == 1 {
+        await withCheckedContinuation { suspended = $0 }
+      }
+      return result
+    }
+
+    func resume() {
+      suspended?.resume()
+      suspended = nil
+    }
+  }
+
+  private func mapping(
+    _ name: String, variant: GestureInputVariant = .draw, trigger: GestureTriggerButton? = nil,
+    scope: AppScope = .all
+  ) throws -> GestureMapping {
+    let line = try GestureNormalizer().normalize(
+      (0..<64).map { GesturePoint(x: Float($0) * 4, y: 0) })
+    return GestureMapping(
+      name: name, templates: [line], action: .window(.leftHalf), appScope: scope,
+      triggerButton: trigger, inputVariant: variant
+    )
+  }
+
+  private func makeManager(
+    _ mappings: [GestureMapping], _ recorder: Recorder,
+    overlay: OverlayEventBuffer = .init()
+  ) -> EventTapManager {
+    let manager = EventTapManager(
+      frontmostAppProvider: PointerProvider(), actionExecutor: recorder, overlaySink: overlay)
+    manager.configureForTesting(
+      enabled: true, snapshot: GestureDatabase(mappings: mappings).compiledSnapshot,
+      inputConfiguration: .init(triggerButton: .right, isTrackpadGestureEnabled: true),
+      processRecognition: true
+    )
+    return manager
+  }
+
+  @discardableResult
+  private func captured(
+    _ manager: EventTapManager, _ type: CGEventType, _ ms: Int,
+    x: CGFloat = 90, flags: CGEventFlags = [], clicks: Int64 = 1
+  ) throws -> Bool {
+    let left = [.leftMouseDown, .leftMouseUp, .leftMouseDragged].contains(type)
+    let event = try XCTUnwrap(
+      CGEvent(
+        mouseEventSource: nil, mouseType: type,
+        mouseCursorPosition: CGPoint(x: x, y: 110), mouseButton: left ? .left : .right))
+    event.timestamp = UInt64(ms) * 1_000_000
+    event.flags = flags
+    event.setIntegerValueField(.mouseEventClickState, value: clicks)
+    return manager.handle(type: type, event: event) == nil
+  }
+
+  private func draw(_ manager: EventTapManager) throws {
+    XCTAssertTrue(try captured(manager, .rightMouseDown, 1000))
+    XCTAssertTrue(try captured(manager, .rightMouseDragged, 1050, x: 170))
+    XCTAssertTrue(try captured(manager, .rightMouseUp, 1100, x: 290))
+  }
+
+  private func waitForFirstAction(_ recorder: Recorder) async throws {
+    for _ in 0..<100 {
+      if await !recorder.names.isEmpty { break }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    try await Task.sleep(for: .milliseconds(40))
+    let count = await recorder.names.count
+    XCTAssertEqual(count, 1)
+  }
+
+  private func assertEscapePassedThrough(_ manager: EventTapManager) throws {
+    for down in [true, false] {
+      let event = try XCTUnwrap(
+        CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: down))
+      XCTAssertNotNil(manager.handle(type: down ? .keyDown : .keyUp, event: event))
+    }
+  }
+
+  func testLeftAndTrackpadKeepTheirDownIdentityUntilRelease() throws {
+    let modifiers: CGEventFlags = [.maskControl, .maskAlternate]
+    for trackpad in [false, true] {
+      let overlay = OverlayEventBuffer()
+      let trigger: GestureTriggerButton = trackpad ? .trackpad : .left
+      let manager = makeManager(
+        [try mapping("draw", trigger: trigger), try mapping("next", trigger: .right)],
+        Recorder(), overlay: overlay)
+      let start: CGEventFlags = trackpad ? modifiers : []
+      let end: CGEventFlags = trackpad ? [] : modifiers
+      XCTAssertTrue(try captured(manager, .leftMouseDown, 1000, flags: start))
+      XCTAssertTrue(try captured(manager, .leftMouseDragged, 1100, x: 160, flags: end))
+      XCTAssertNotNil(overlay.drain()?.startPoint)
+      XCTAssertTrue(try captured(manager, .leftMouseUp, 1200, x: 200, flags: end))
+      XCTAssertEqual(overlay.drain()?.shouldHide, true)
+      XCTAssertTrue(try captured(manager, .rightMouseDown, 1400))
+    }
+  }
+
+  func testLongPressUsesApplicationUnderPointerOnDown() async throws {
+    let recorder = Recorder()
+    let variant = GestureInputVariant.longPress(minimumDuration: 0.6)
+    let manager = makeManager(
+      [
+        try mapping("pointer", variant: variant, scope: .only(["mock.pointer"])),
+        try mapping("active", variant: variant, scope: .only(["mock.active"])),
+      ], recorder)
+    XCTAssertTrue(try captured(manager, .rightMouseDown, 1000))
+    XCTAssertTrue(try captured(manager, .rightMouseUp, 1800))
+    try await waitForFirstAction(recorder)
+    let names = await recorder.names
+    XCTAssertEqual(names, ["pointer"])
+  }
+
+  func testDoubleClickRequiresSystemClickCountAndConfiguredInterval() throws {
+    for (ms, count, expected) in [(120, 2, true), (150, 2, true), (350, 2, false), (120, 1, false)]
+    {
+      let manager = makeManager(
+        [try mapping("double", variant: .doubleClick(maximumInterval: 0.15))], Recorder())
+      XCTAssertFalse(try captured(manager, .rightMouseDown, 1000))
+      XCTAssertFalse(try captured(manager, .rightMouseUp, 1030))
+      XCTAssertEqual(
+        try captured(manager, .rightMouseDown, 1000 + ms, clicks: Int64(count)), expected)
+      XCTAssertEqual(
+        try captured(manager, .rightMouseUp, 1040 + ms, clicks: Int64(count)), expected)
+    }
+  }
+
+  func testOnlySuccessfulGesturesCanRepeatAndExpiredEscapePassesThrough() async throws {
+    for success in [false, true] {
+      var gesture = try mapping("repeat")
+      gesture.repeatModeEnabled = true
+      let recorder = Recorder(success ? .succeeded : .failed(.targetNotFound))
+      let manager = makeManager([gesture], recorder)
+      try draw(manager)
+      try await waitForFirstAction(recorder)
+      try captured(manager, .rightMouseDown, 1300)
+      try captured(manager, .rightMouseUp, 1350)
+      try await Task.sleep(for: .milliseconds(80))
+      let names = await recorder.names
+      XCTAssertEqual(names, success ? ["repeat", "repeat"] : ["repeat"])
+      if success { try await Task.sleep(for: .milliseconds(2100)) }
+      try assertEscapePassedThrough(manager)
+    }
+  }
+
+  func testChangedMappingInvalidatesBothArmedAndInFlightRepeat() async throws {
+    for delay in [false, true] {
+      var gesture = try mapping("obsolete")
+      gesture.repeatModeEnabled = true
+      let recorder = Recorder(delay: delay)
+      let manager = makeManager([gesture], recorder)
+      try draw(manager)
+      try await waitForFirstAction(recorder)
+      gesture.isEnabled = false
+      manager.updateMappingSnapshot(
+        GestureDatabase(mappings: [gesture, try mapping("other")]).compiledSnapshot)
+      try await Task.sleep(for: .milliseconds(40))
+      await recorder.resume()
+      try await Task.sleep(for: .milliseconds(40))
+      try captured(manager, .rightMouseDown, 1400)
+      try captured(manager, .rightMouseUp, 1450)
+      try await Task.sleep(for: .milliseconds(80))
+      let names = await recorder.names
+      XCTAssertEqual(names, ["obsolete"])
+      try assertEscapePassedThrough(manager)
+    }
+  }
+
+  func testBackToBackGesturesBothReachTheDispatcher() async throws {
+    var gesture = try mapping("draw")
+    gesture.repeatModeEnabled = true
+    let recorder = Recorder()
+    let manager = makeManager([gesture], recorder)
+    try draw(manager)
+    try draw(manager)
+    for _ in 0..<100 {
+      if await recorder.names.count == 2 { break }
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    let names = await recorder.names
+    XCTAssertEqual(names, ["draw", "draw"])
+  }
+
+  func testRepeatClickRechecksModifiersAndStopsOnExclusion() async throws {
+    var gesture = try mapping("limited")
+    gesture.repeatModeEnabled = true
+    gesture.contextCondition = .init(forbiddenModifiers: CGEventFlags.maskShift.rawValue)
+    let recorder = Recorder()
+    let manager = makeManager([gesture], recorder)
+    try draw(manager)
+    try await waitForFirstAction(recorder)
+    XCTAssertFalse(try captured(manager, .rightMouseDown, 1500, flags: .maskShift))
+    XCTAssertFalse(try captured(manager, .rightMouseUp, 1550, flags: .maskShift))
+    try assertEscapePassedThrough(manager)
+    manager.updateApplicationExclusions([.init(bundleIdentifier: "mock.pointer")])
+    try await Task.sleep(for: .milliseconds(60))
+    XCTAssertFalse(try captured(manager, .rightMouseDown, 1700))
+    XCTAssertFalse(try captured(manager, .rightMouseUp, 1750))
+    let names = await recorder.names
+    XCTAssertEqual(names, ["limited"])
+  }
+}

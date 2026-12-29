@@ -121,6 +121,7 @@ public final class PermissionCoordinator {
 
   private let provider: any PermissionProviding
   private var hasRequestedAccess = false
+  private(set) var didOpenSettings = false
 
   public init(provider: (any PermissionProviding)? = nil) {
     self.provider = provider ?? SystemPermissionProvider()
@@ -149,7 +150,8 @@ public final class PermissionCoordinator {
 
   @discardableResult
   public func openSystemSettings(for pane: PermissionSettingsPane) -> Bool {
-    provider.openSystemSettings(for: pane)
+    didOpenSettings = provider.openSystemSettings(for: pane)
+    return didOpenSettings
   }
 
   @discardableResult
@@ -168,7 +170,7 @@ public final class PermissionCoordinator {
       postEventAccess: postEventAccess
     )
     if let missingPane = preferredMissingPane {
-      _ = provider.openSystemSettings(for: missingPane)
+      openSystemSettings(for: missingPane)
     }
     state = .checking
     return state
@@ -179,7 +181,7 @@ public final class PermissionCoordinator {
     hasRequestedAccess = true
     diagnostics = provider.diagnostics(promptForAccessibility: true)
     if !diagnostics.accessibilityTrusted {
-      _ = provider.openAccessibilitySettings()
+      openSystemSettings(for: .accessibility)
     }
     state = .checking
     return state
@@ -198,7 +200,7 @@ public final class PermissionCoordinator {
       postEventAccess: current.postEventAccess
     )
     if !listenEventAccess {
-      _ = provider.openInputMonitoringSettings()
+      openSystemSettings(for: .inputMonitoring)
     }
     state = .checking
     return state
@@ -217,7 +219,7 @@ public final class PermissionCoordinator {
       postEventAccess: postEventAccess
     )
     if !postEventAccess {
-      _ = provider.openAccessibilitySettings()
+      openSystemSettings(for: .accessibility)
     }
     state = .checking
     return state

@@ -106,7 +106,11 @@ public final class EventTapManager: @unchecked Sendable {
   private var isSuppressingGlobalToggle = false
   private var suppressedMouseUpButtons: Set<GestureTriggerButton> = []
   private var repeatState: RepeatState?
-  private var pendingRepeatRequest: ActionRequest?
+  private var pendingRepeat: RepeatState?
+  private var repeatGeneration: UInt64 = 0
+  private var configurationGeneration: UInt64 = 0
+  private var lastClick:
+    (button: GestureTriggerButton, bundleID: String?, timestamp: CGEventTimestamp)?
   private var pressedButtons: Set<GestureTriggerButton> = []
   private var activeMatchContext: GestureMatchContext?
   private var activePreviewContext: GesturePreviewContext?
@@ -342,9 +346,7 @@ public final class EventTapManager: @unchecked Sendable {
         let result = manager.session.cancel(.disabled)
         manager.apply(result.commands, currentEvent: nil, proxy: nil)
         manager.releasePendingSecondaryTrigger(proxy: nil)
-        manager.releasePendingDirectInteraction(proxy: nil)
-        manager.pendingRepeatRequest = nil
-        manager.repeatState = nil
+        manager.resetTriggerState(proxy: nil)
       }
       manager.syncDynamicTaps()
     }
@@ -367,7 +369,7 @@ public final class EventTapManager: @unchecked Sendable {
       let result = session.cancel(.configurationInvalid)
       apply(result.commands, currentEvent: nil, proxy: nil)
       releasePendingSecondaryTrigger(proxy: nil)
-      releasePendingDirectInteraction(proxy: nil)
+      resetTriggerState(proxy: nil)
       mappingSnapshot = snapshot
       syncDynamicTaps()
     }
@@ -390,7 +392,7 @@ public final class EventTapManager: @unchecked Sendable {
       let result = session.cancel(.configurationInvalid)
       apply(result.commands, currentEvent: nil, proxy: nil)
       releasePendingSecondaryTrigger(proxy: nil)
-      releasePendingDirectInteraction(proxy: nil)
+      resetTriggerState(proxy: nil)
       inputConfiguration = configuration
       session = GestureSession(
         configuration: .init(
@@ -416,6 +418,7 @@ public final class EventTapManager: @unchecked Sendable {
       runLoop,
       CFRunLoopMode.defaultMode!.rawValue as CFTypeRef
     ) { [self] in
+      clearRepeat()
       recognizer = GestureRecognizer(configuration: configuration)
     }
     CFRunLoopWakeUp(runLoop)
@@ -437,7 +440,7 @@ public final class EventTapManager: @unchecked Sendable {
       let result = session.cancel(.configurationInvalid)
       apply(result.commands, currentEvent: nil, proxy: nil)
       releasePendingSecondaryTrigger(proxy: nil)
-      releasePendingDirectInteraction(proxy: nil)
+      resetTriggerState(proxy: nil)
       exclusionRules = rules
       syncDynamicTaps()
     }
@@ -524,7 +527,8 @@ public final class EventTapManager: @unchecked Sendable {
       let result = session.cancel(.applicationTerminating)
       apply(result.commands, currentEvent: nil, proxy: nil)
       releasePendingSecondaryTrigger(proxy: nil)
-      releasePendingDirectInteraction(proxy: nil)
+      resetTriggerState(proxy: nil)
+      pressedButtons.removeAll()
       detachTap(&eventTap, source: &runLoopSource, from: currentRunLoop)
       detachTap(&leftMouseTap, source: &leftMouseRunLoopSource, from: currentRunLoop)
       detachTap(&rightMouseTap, source: &rightMouseRunLoopSource, from: currentRunLoop)
@@ -791,7 +795,8 @@ public final class EventTapManager: @unchecked Sendable {
       let result = session.cancel(reason)
       apply(result.commands, currentEvent: nil, proxy: proxy)
       releasePendingSecondaryTrigger(proxy: proxy)
-      releasePendingDirectInteraction(proxy: proxy)
+      resetTriggerState(proxy: proxy)
+      pressedButtons.removeAll()
       lifecycleLock.lock()
       shortcutCaptureState.releaseSuppressedKeys()
       triggerButtonCaptureState.releaseSuppressedButton()
@@ -827,6 +832,9 @@ public final class EventTapManager: @unchecked Sendable {
     proxy: CGEventTapProxy?
   ) -> Unmanaged<CGEvent>? {
     if phase == .down {
+      if triggerButton == .left || triggerButton == .trackpad {
+        pressedButtons.remove(triggerButton == .left ? .trackpad : .left)
+      }
       pressedButtons.insert(triggerButton)
     }
     defer {
@@ -876,29 +884,19 @@ public final class EventTapManager: @unchecked Sendable {
         : nil
     }
 
-    if phase == .up,
-      activeTriggerButton == triggerButton,
-      let request = pendingRepeatRequest
-    {
-      pendingRepeatRequest = nil
-      let usesSecondaryTrigger =
-        activeSessionUsesSecondaryTrigger
-      abandonSessionForRepeatedAction()
-      let bundleID = resolveBundleID()
-      repeatState = RepeatState(
-        request: request,
-        triggerButton: triggerButton,
-        bundleID: bundleID,
-        usesSecondaryTrigger: usesSecondaryTrigger,
-        expiresAt: ProcessInfo.processInfo.systemUptime + 2
-      )
-      dispatchAction(request)
-      return nil
+    if phase == .up, activeTriggerButton == triggerButton, let pendingRepeat {
+      if ProcessInfo.processInfo.systemUptime <= pendingRepeat.expiresAt {
+        abandonSessionForRepeatedAction()
+        dispatchGestureAction(
+          pendingRepeat.request, trigger: triggerButton, bundleID: pendingRepeat.bundleID,
+          secondary: pendingRepeat.usesSecondaryTrigger)
+        return nil
+      }
+      clearRepeat()
     }
 
-    if phase == .dragged, pendingRepeatRequest != nil {
-      pendingRepeatRequest = nil
-      repeatState = nil
+    if phase == .dragged, repeatState != nil {
+      clearRepeat()
     }
 
     if phase == .up {
@@ -911,21 +909,6 @@ public final class EventTapManager: @unchecked Sendable {
       if activeTriggerButton == triggerButton {
         return nil
       }
-      if isEnabled, let state = repeatState {
-        let now = ProcessInfo.processInfo.systemUptime
-        if now <= state.expiresAt,
-          state.triggerButton == triggerButton,
-          state.bundleID == resolveBundleID()
-        {
-          if state.usesSecondaryTrigger == secondaryTriggerIsDown {
-            pendingRepeatRequest = state.request
-          } else if !state.usesSecondaryTrigger {
-            repeatState = nil
-          }
-        } else {
-          repeatState = nil
-        }
-      }
       if activeTriggerButton != nil {
         return Unmanaged.passUnretained(event)
       }
@@ -936,6 +919,7 @@ public final class EventTapManager: @unchecked Sendable {
           default: inputConfiguration.triggerButton
         )
       else {
+        if repeatState != nil { clearRepeat() }
         return Unmanaged.passUnretained(event)
       }
     }
@@ -993,6 +977,23 @@ public final class EventTapManager: @unchecked Sendable {
         pendingMouseDown = copy
         activeTriggerButton = triggerButton
         activeMatchContext = matchContext
+        if let state = repeatState {
+          if ProcessInfo.processInfo.systemUptime <= state.expiresAt,
+            state.triggerButton == triggerButton, state.bundleID == bundleID,
+            let mapping = mappingSnapshot.mappings.first(where: { $0.id == state.request.mappingID }
+            ),
+            mapping.isEnabled, mapping.contextCondition.matches(matchContext),
+            mapping.requiredChordButtons.allSatisfy(matchContext.heldButtons.contains)
+          {
+            if state.usesSecondaryTrigger == secondaryTriggerIsDown {
+              pendingRepeat = state
+            } else if !state.usesSecondaryTrigger {
+              clearRepeat()
+            }
+          } else {
+            clearRepeat()
+          }
+        }
         if secondaryTriggerIsDown {
           activeSessionUsesSecondaryTrigger = true
           pendingSecondaryMouseDown = nil
@@ -1004,6 +1005,8 @@ public final class EventTapManager: @unchecked Sendable {
           }
         }
         beginSessionSignpost()
+      } else if repeatState != nil {
+        clearRepeat()
       }
     case .dragged:
       result = session.mouseDragged(
@@ -1036,11 +1039,7 @@ public final class EventTapManager: @unchecked Sendable {
     inputDevice: GestureInputDevice,
     proxy: CGEventTapProxy?
   ) -> GestureEventDisposition? {
-    guard triggerButton.keyboardKeyCode == nil,
-      triggerButton != .trackpad
-    else {
-      return nil
-    }
+    guard triggerButton.supportsDirectActions else { return nil }
     if let pendingDirectInteraction,
       pendingDirectInteraction.triggerButton != triggerButton
     {
@@ -1059,17 +1058,23 @@ public final class EventTapManager: @unchecked Sendable {
         )
       else { return nil }
       let bundleID = resolveBundleID()
+      let previousClick = lastClick
+      lastClick = (triggerButton, bundleID, event.timestamp)
       guard !isExcluded(bundleID: bundleID, triggerButton: triggerButton) else {
         return nil
       }
       let clickCount = event.getIntegerValueField(
         .mouseEventClickState
       )
-      if clickCount >= 2 {
+      if clickCount >= 2, let previousClick,
+        previousClick.button == triggerButton, previousClick.bundleID == bundleID,
+        event.timestamp >= previousClick.timestamp
+      {
+        let interval = TimeInterval(event.timestamp - previousClick.timestamp) / 1_000_000_000
         let context = makeMatchContext(
           event: event,
           inputDevice: inputDevice,
-          variant: .doubleClick(maximumInterval: 0)
+          variant: .doubleClick(maximumInterval: interval)
         )
         if let request = mappingSnapshot.directActionRequest(
           for: bundleID,
@@ -1173,11 +1178,7 @@ public final class EventTapManager: @unchecked Sendable {
         replayDirectClick(interaction, mouseUpEvent: event, proxy: proxy)
         return .suppress
       }
-      let bundleID = resolveBundleID()
-      guard !isExcluded(bundleID: bundleID, triggerButton: triggerButton) else {
-        replayDirectClick(interaction, mouseUpEvent: event, proxy: proxy)
-        return .suppress
-      }
+      let bundleID = interaction.bundleID
       let duration = max(0, timestamp - interaction.startedAt)
       let context = makeMatchContext(
         event: event,
@@ -1331,7 +1332,7 @@ public final class EventTapManager: @unchecked Sendable {
     EventSourceMarker.markSynthetic(event)
     if let proxy {
       event.tapPostEvent(proxy)
-    } else {
+    } else if eventTap != nil {
       event.post(tap: .cgSessionEventTap)
     }
   }
@@ -1466,15 +1467,14 @@ public final class EventTapManager: @unchecked Sendable {
       pendingMouseDown = nil
       activeTriggerButton = nil
       activeSessionUsesSecondaryTrigger = false
-      pendingRepeatRequest = nil
-      repeatState = nil
+      clearRepeat()
       endSessionSignpost()
       feedbackSink.show(.cancelled)
       return true
     }
-    if repeatState != nil {
-      repeatState = nil
-      pendingRepeatRequest = nil
+    let state = repeatState
+    clearRepeat()
+    if let state, ProcessInfo.processInfo.systemUptime <= state.expiresAt {
       isSuppressingEscape = true
       feedbackSink.show(.cancelled)
       return true
@@ -1688,10 +1688,13 @@ public final class EventTapManager: @unchecked Sendable {
   private func enqueueRecognition(_ candidate: GestureCandidate) {
     guard let runLoop else { return }
     let snapshot = mappingSnapshot
+    let generation = configurationGeneration
     CFRunLoopPerformBlock(
       runLoop,
       CFRunLoopMode.defaultMode!.rawValue as CFTypeRef
     ) { [self] in
+      guard isEnabled, generation == configurationGeneration else { return }
+      clearRepeat()
       let traceID = UUID()
       diagnosticLogger?.record(
         category: "gesture",
@@ -1813,7 +1816,6 @@ public final class EventTapManager: @unchecked Sendable {
         ]
       )
       guard match.action.performsAction else {
-        repeatState = nil
         diagnosticLogger?.record(
           category: "action",
           name: "skipped",
@@ -1829,17 +1831,6 @@ public final class EventTapManager: @unchecked Sendable {
         repeatModeEnabled: match.request.repeatModeEnabled,
         diagnosticTraceID: traceID
       )
-      repeatState =
-        request.repeatModeEnabled
-        ? RepeatState(
-          request: request,
-          triggerButton: candidate.triggerButton,
-          bundleID: candidate.frontmostBundleID,
-          usesSecondaryTrigger: candidate.usesSecondaryTrigger,
-          expiresAt: ProcessInfo.processInfo.systemUptime + 2
-        )
-        : nil
-
       let actionID = OSSignpostID(log: Self.performanceLog)
       os_signpost(
         .begin,
@@ -1847,9 +1838,9 @@ public final class EventTapManager: @unchecked Sendable {
         name: "ActionDispatch",
         signpostID: actionID
       )
-      Task { [actionDispatcher] in
-        await actionDispatcher.submit(request)
-      }
+      dispatchGestureAction(
+        request, trigger: candidate.triggerButton,
+        bundleID: candidate.frontmostBundleID, secondary: candidate.usesSecondaryTrigger)
       os_signpost(
         .end,
         log: Self.performanceLog,
@@ -1882,8 +1873,7 @@ public final class EventTapManager: @unchecked Sendable {
     let result = session.abandon()
     apply(result.commands, currentEvent: nil, proxy: nil)
     pendingMouseDown = nil
-    pendingRepeatRequest = nil
-    repeatState = nil
+    activeMatchContext = nil
     activeTriggerButton = nil
     activeSessionUsesSecondaryTrigger = false
     endSessionSignpost()
@@ -1916,10 +1906,9 @@ public final class EventTapManager: @unchecked Sendable {
           ProcessInfo.processInfo.systemUptime <= state.expiresAt,
           state.bundleID == resolveBundleID()
         {
-          pendingRepeatRequest = state.request
+          pendingRepeat = state
         } else {
-          pendingRepeatRequest = nil
-          repeatState = nil
+          clearRepeat()
         }
         if let secondaryButton =
           inputConfiguration.secondaryTriggerButton
@@ -2039,9 +2028,12 @@ public final class EventTapManager: @unchecked Sendable {
     activeSessionUsesSecondaryTrigger = false
   }
 
-  private func releasePendingDirectInteraction(
+  private func resetTriggerState(
     proxy: CGEventTapProxy?
   ) {
+    configurationGeneration &+= 1
+    lastClick = nil
+    clearRepeat()
     guard let interaction = pendingDirectInteraction else { return }
     pendingDirectInteraction = nil
     activeTriggerButton = nil
@@ -2061,6 +2053,38 @@ public final class EventTapManager: @unchecked Sendable {
       )
     {
       replayDirectClick(interaction, mouseUpEvent: mouseUp, proxy: proxy)
+    }
+  }
+
+  private func clearRepeat() {
+    repeatGeneration &+= 1
+    repeatState = nil
+    pendingRepeat = nil
+  }
+
+  private func dispatchGestureAction(
+    _ request: ActionRequest, trigger: GestureTriggerButton, bundleID: String?, secondary: Bool
+  ) {
+    clearRepeat()
+    guard request.repeatModeEnabled else {
+      dispatchAction(request)
+      return
+    }
+    let generation = repeatGeneration
+    Task { [weak self, actionDispatcher] in
+      guard await actionDispatcher.submit(request) == .succeeded, let self,
+        let loop = lifecycleLock.withLock({ self.runLoop })
+      else { return }
+      let expiresAt = ProcessInfo.processInfo.systemUptime + 2
+      // All repeat state belongs to the event tap thread. An older completion
+      // must not restore a mapping after cancellation or a settings change.
+      CFRunLoopPerformBlock(loop, CFRunLoopMode.defaultMode!.rawValue) { [weak self] in
+        guard let self, isEnabled, generation == repeatGeneration else { return }
+        repeatState = RepeatState(
+          request: request, triggerButton: trigger, bundleID: bundleID,
+          usesSecondaryTrigger: secondary, expiresAt: expiresAt)
+      }
+      CFRunLoopWakeUp(loop)
     }
   }
 
@@ -2270,16 +2294,14 @@ public final class EventTapManager: @unchecked Sendable {
     guard number >= 0, UInt64(number) <= UInt64(UInt32.max) else {
       return nil
     }
-    let normalizedModifiers =
-      ShortcutRecordingSession.normalizedModifiers(
-        event.flags.rawValue
-      )
+    // Control/Option may change between the press and its release.
     let isTrackpadTrigger =
-      inputConfiguration.isTrackpadGestureEnabled
-      && number == 0
-      && (normalizedModifiers == inputConfiguration.trackpadModifiers
-        || (activeTriggerButton == .trackpad
-          && type != .leftMouseDown))
+      number == 0
+      && (type == .leftMouseDown
+        ? inputConfiguration.isTrackpadGestureEnabled
+          && ShortcutRecordingSession.normalizedModifiers(event.flags.rawValue)
+            == inputConfiguration.trackpadModifiers
+        : pressedButtons.contains(.trackpad) || activeTriggerButton == .trackpad)
     let button =
       isTrackpadTrigger
       ? GestureTriggerButton.trackpad
@@ -2370,8 +2392,10 @@ public final class EventTapManager: @unchecked Sendable {
     enabled: Bool,
     snapshot: CompiledMappingSnapshot,
     inputConfiguration: GestureInputConfiguration = .default,
-    exclusionRules: Set<ApplicationExclusionRule> = []
+    exclusionRules: Set<ApplicationExclusionRule> = [],
+    processRecognition: Bool = false
   ) {
+    runLoop = processRecognition ? CFRunLoopGetCurrent() : nil
     isEnabled = enabled
     mappingSnapshot = snapshot
     self.inputConfiguration = inputConfiguration

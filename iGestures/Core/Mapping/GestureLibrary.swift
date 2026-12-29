@@ -17,6 +17,17 @@ public struct GestureMappingDraft: Sendable {
   public var contextCondition: GestureContextCondition
   public var isEnabled: Bool
 
+  public init(mapping: GestureMapping) {
+    self.init(
+      name: mapping.name, templates: mapping.templates, action: mapping.action,
+      secondaryAction: mapping.secondaryAction, appScope: mapping.appScope,
+      triggerButton: mapping.triggerButton, category: mapping.category,
+      applicationGroupID: mapping.applicationGroupID, repeatModeEnabled: mapping.repeatModeEnabled,
+      deviceScope: mapping.deviceScope, configurationSetID: mapping.configurationSetID,
+      requiredChordButtons: mapping.requiredChordButtons, inputVariant: mapping.inputVariant,
+      contextCondition: mapping.contextCondition, isEnabled: mapping.isEnabled)
+  }
+
   public init(
     name: String,
     templates: [GestureTemplate],
@@ -237,10 +248,12 @@ public struct GestureLibrary: Sendable {
 
   public mutating func setTriggerButton(
     id: UUID,
-    _ triggerButton: GestureTriggerButton?
+    _ triggerButton: GestureTriggerButton?,
+    defaultTrigger: GestureTriggerButton = .right
   ) throws {
     try update(id: id) {
       $0.triggerButton = triggerButton
+      $0.deviceScope = $0.deviceScope.selectingTrigger(triggerButton ?? defaultTrigger)
     }
   }
 
@@ -274,6 +287,7 @@ public struct GestureLibrary: Sendable {
   ) throws {
     try update(id: id) {
       $0.deviceScope = scope
+      $0.triggerButton = scope.pairedTrigger($0.triggerButton)
     }
   }
 

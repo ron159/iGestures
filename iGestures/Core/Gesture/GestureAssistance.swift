@@ -208,7 +208,10 @@ public enum GestureAssistance {
     }.sorted {
       $0.priority == $1.priority ? $0.id.uuidString < $1.id.uuidString : $0.priority < $1.priority
     }
-    return visible.map { mapping in
+    var entries = [GestureReferenceEntry]()
+    entries.reserveCapacity(visible.count)
+    for mapping in visible {
+      guard !Task.isCancelled else { return [] }
       let trigger = mapping.triggerButton ?? defaultTrigger
       let input = GestureMatchContext(
         inputDevice: trigger == .trackpad ? .trackpad : context.inputDevice,
@@ -220,7 +223,6 @@ public enum GestureAssistance {
         !mapping.contextCondition.matches(input)
         || !mapping.deviceScope.includes(input.inputDevice)
         || !Set(mapping.requiredChordButtons).isSubset(of: input.heldButtons)
-      let competing = snapshot.mappings(for: trigger, default: defaultTrigger)
       if !mapping.inputVariant.requiresDrawnGesture {
         let request =
           conditional
@@ -232,31 +234,36 @@ public enum GestureAssistance {
           guard request.mappingID != mapping.id else { return nil }
           return GestureSuggestion(mappingID: request.mappingID, name: request.mappingName)
         }
-        return GestureReferenceEntry(
-          mapping: mapping, requiresConditions: conditional, overriddenBy: winner)
+        entries.append(
+          GestureReferenceEntry(
+            mapping: mapping, requiresConditions: conditional, overriddenBy: winner))
+        continue
       }
-      let winners: [GestureSuggestion] =
-        conditional
-        ? []
-        : mapping.templates.compactMap { template in
+      // A rule is overridden only if every sample selects the same other rule.
+      // Stop as soon as one sample rules that out.
+      var winner: GestureSuggestion?
+      if !conditional {
+        let competing = snapshot.mappings(for: trigger, default: defaultTrigger)
+        for template in mapping.templates {
+          guard !Task.isCancelled else { return [] }
           guard
             case .matched(let match) = recognizer.recognize(
               template, mappings: competing, frontmostBundleID: bundleID,
-              inputDevice: input.inputDevice, matchContext: input
-            )
-          else { return nil }
-          let request = match.request
-          guard request.mappingID != mapping.id else { return nil }
-          return GestureSuggestion(mappingID: request.mappingID, name: request.mappingName)
+              inputDevice: input.inputDevice, matchContext: input),
+            match.mappingID != mapping.id,
+            winner == nil || winner?.mappingID == match.mappingID
+          else {
+            winner = nil
+            break
+          }
+          winner = GestureSuggestion(mappingID: match.mappingID, name: match.request.mappingName)
         }
-      let overridden =
-        !mapping.templates.isEmpty && winners.count == mapping.templates.count
-        && Set(winners.map(\.mappingID)).count == 1
-      return GestureReferenceEntry(
-        mapping: mapping, requiresConditions: conditional,
-        overriddenBy: overridden ? winners.first : nil
-      )
+      }
+      entries.append(
+        GestureReferenceEntry(
+          mapping: mapping, requiresConditions: conditional, overriddenBy: winner))
     }
+    return entries
   }
 
   public enum SampleError: Error, Equatable {

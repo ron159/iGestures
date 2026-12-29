@@ -46,6 +46,10 @@ public struct GestureTriggerButton:
     return UInt16(buttonNumber & Self.keyboardMask)
   }
 
+  public var supportsDirectActions: Bool {
+    keyboardKeyCode == nil && self != .trackpad
+  }
+
   public var id: UInt32 { buttonNumber }
 }
 

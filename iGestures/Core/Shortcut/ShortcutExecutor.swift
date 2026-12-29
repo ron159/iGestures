@@ -1252,7 +1252,7 @@ public actor ActionDispatcher {
 
   private struct PendingAction: Sendable {
     let request: ActionRequest
-    let continuation: CheckedContinuation<Void, Never>
+    let continuation: CheckedContinuation<ActionExecutionResult, Never>
   }
 
   private let executor: any ActionExecuting
@@ -1268,7 +1268,8 @@ public actor ActionDispatcher {
     self.resultHandler = resultHandler
   }
 
-  public func submit(_ request: ActionRequest) async {
+  @discardableResult
+  public func submit(_ request: ActionRequest) async -> ActionExecutionResult {
     await withCheckedContinuation { continuation in
       pendingActions.append(
         PendingAction(
@@ -1289,7 +1290,7 @@ public actor ActionDispatcher {
       let pending = pendingActions.removeFirst()
       let result = await executor.execute(pending.request)
       resultHandler?(pending.request, result)
-      pending.continuation.resume()
+      pending.continuation.resume(returning: result)
     }
     isDraining = false
   }

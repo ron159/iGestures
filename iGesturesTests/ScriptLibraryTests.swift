@@ -110,6 +110,27 @@ final class ScriptLibraryTests: XCTestCase {
     }
   }
 
+  func testFutureLibraryCannotBeOverwrittenByRecoveryOrSave() async throws {
+    let store = ScriptLibraryStore(directoryURL: directoryURL)
+    try await store.save([makeItem(name: "Backup")])
+    try await store.save([])
+    let backup = try Data(contentsOf: store.backupURL)
+    for payload in [#"{"schemaVersion":99,"items":[]}"#, #"{"schemaVersion":99,"new":{}}"#] {
+      let future = Data(payload.utf8)
+      try future.write(to: store.fileURL)
+      do {
+        _ = try await store.load()
+        XCTFail("Expected unsupported schema")
+      } catch ScriptLibraryStoreError.unsupportedSchema(found: 99) {}
+      do {
+        try await store.save([])
+        XCTFail("Must not overwrite a newer library")
+      } catch ScriptLibraryStoreError.unsupportedSchema(found: 99) {}
+      XCTAssertEqual(try Data(contentsOf: store.fileURL), future)
+      XCTAssertEqual(try Data(contentsOf: store.backupURL), backup)
+    }
+  }
+
   func testUnknownSchemaIsRejected() async throws {
     let store = ScriptLibraryStore(directoryURL: directoryURL)
     try Data(#"{"schemaVersion":99,"items":[]}"#.utf8).write(

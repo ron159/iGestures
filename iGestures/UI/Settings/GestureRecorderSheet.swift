@@ -13,12 +13,9 @@ struct GestureRecorderSheet: View {
   @State private var rejectionGeneration = 0
 
   @ObservedObject var model: AppModel
-  @State private var name: String
-  @State private var action: GestureAction
-  @State private var secondaryAction: GestureAction?
-  @State private var appScope: AppScope
-  @State private var triggerButton: GestureTriggerButton?
-  @State private var deviceScope: InputDeviceScope
+  @State private var draft: GestureMappingDraft
+  @State private var isSaving = false
+  @State private var saveError: String?
   @State private var page: Page = .recorder
   @State private var isAdvancedOptionsExpanded = false
   @State private var training: GestureTrainingSession
@@ -27,15 +24,11 @@ struct GestureRecorderSheet: View {
   @State private var triggerConflictMessage: String?
 
   private let existingMappings: [GestureMapping]
-  private let initialIsEnabled: Bool
-  private let initialCategory: String?
-  private let applicationGroupID: UUID?
   private let applicationGroupName: String?
   private let applicationName: String?
-  private let initialRepeatModeEnabled: Bool
   private let isEditing: Bool
   private let originalGesture: [GesturePoint]
-  let onSave: (GestureMappingDraft) -> Void
+  let onSave: (GestureMappingDraft) async -> Bool
 
   init(
     model: AppModel,
@@ -46,53 +39,33 @@ struct GestureRecorderSheet: View {
     initialApplicationGroupID: UUID? = nil,
     applicationGroupName: String? = nil,
     applicationName: String? = nil,
-    onSave: @escaping (GestureMappingDraft) -> Void
+    onSave: @escaping (GestureMappingDraft) async -> Bool
   ) {
     self.model = model
     self.existingMappings = existingMappings
-    self.initialIsEnabled = editingMapping?.isEnabled ?? true
-    self.initialCategory = editingMapping?.category ?? initialCategory
-    self.applicationGroupID =
-      editingMapping?.applicationGroupID ?? initialApplicationGroupID
     self.applicationGroupName = applicationGroupName
     self.applicationName = applicationName
-    self.initialRepeatModeEnabled =
-      editingMapping?.repeatModeEnabled ?? false
     self.isEditing = editingMapping != nil
     self.originalGesture =
       editingMapping?.templates.first?.points ?? []
     self.onSave = onSave
-    _name = State(
-      initialValue:
-        editingMapping?.name ?? String(localized: "New Gesture")
-    )
-    _action = State(
-      initialValue:
-        editingMapping?.action
-        ?? .keyboardShortcut(
-          ShortcutRecordingSession.emptyShortcut
-        )
-    )
-    _secondaryAction = State(
-      initialValue: editingMapping?.secondaryAction
-    )
-    let initialScope = editingMapping?.appScope ?? initialAppScope
-    _appScope = State(initialValue: initialScope)
-    let initialTrigger = editingMapping?.triggerButton
-    _triggerButton = State(initialValue: initialTrigger)
-    let initialDeviceScope = editingMapping?.deviceScope ?? .any
-    _deviceScope = State(initialValue: initialDeviceScope)
+    let initial =
+      editingMapping.map(GestureMappingDraft.init(mapping:))
+      ?? GestureMappingDraft(
+        name: String(localized: "New Gesture"), templates: [],
+        action: .keyboardShortcut(ShortcutRecordingSession.emptyShortcut),
+        appScope: initialAppScope, category: initialCategory,
+        applicationGroupID: initialApplicationGroupID)
+    _draft = State(initialValue: initial)
     _training = State(
       initialValue: GestureTrainingSession(
         existingMappings: existingMappings,
         editingMappingID: editingMapping?.id,
-        appScope: initialScope,
-        applicationGroupID:
-          editingMapping?.applicationGroupID
-          ?? initialApplicationGroupID,
-        triggerButton: initialTrigger,
+        appScope: initial.appScope,
+        applicationGroupID: initial.applicationGroupID,
+        triggerButton: initial.triggerButton,
         defaultTriggerButton: model.triggerButton,
-        deviceScope: initialDeviceScope
+        deviceScope: initial.deviceScope
       )
     )
     _feedback = State(
@@ -108,17 +81,17 @@ struct GestureRecorderSheet: View {
       recorder
     case .scope:
       AppScopeEditor(
-        scope: appScope,
+        scope: draft.appScope,
         onClose: { page = .recorder },
         onSave: updateScope
       )
     case .action:
       GestureActionEditorSheet(
         action:
-          action.performsAction ? action : .window(.leftHalf),
+          draft.action.performsAction ? draft.action : .window(.leftHalf),
         model: model,
         onClose: { page = .recorder },
-        onSave: { action = $0 }
+        onSave: { draft.action = $0 }
       )
     }
   }
@@ -144,6 +117,12 @@ struct GestureRecorderSheet: View {
         }
       }
     }
+    .disabled(isSaving)
+    .interactiveDismissDisabled(isSaving)
+    .alert(
+      saveError ?? "",
+      isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })
+    ) {}
     .frame(
       minWidth: 560,
       idealWidth: 640,
@@ -194,7 +173,12 @@ struct GestureRecorderSheet: View {
           .foregroundStyle(feedbackColor)
           .frame(maxWidth: .infinity, alignment: .leading)
 
-        TextField(String(localized: "Gesture Name"), text: $name)
+        TextField(String(localized: "Gesture Name"), text: $draft.name)
+        if isNameTooLong {
+          Text(String(localized: "The gesture name is too long. Use at most 200 UTF-8 bytes."))
+            .font(.callout)
+            .foregroundStyle(.red)
+        }
 
         GroupBox(String(localized: "Action")) {
           HStack(spacing: 12) {
@@ -202,10 +186,10 @@ struct GestureRecorderSheet: View {
               .font(.title3)
               .foregroundStyle(.secondary)
               .accessibilityHidden(true)
-            Text(GestureActionSummary.text(for: action))
+            Text(GestureActionSummary.text(for: draft.action))
               .frame(maxWidth: .infinity, alignment: .leading)
             Button(
-              action.performsAction
+              draft.action.performsAction
                 ? String(localized: "Edit")
                 : String(localized: "Set Action")
             ) {
@@ -245,6 +229,17 @@ struct GestureRecorderSheet: View {
           }
         }
 
+        if !inputIsCompatible {
+          Text(AppModel.incompatibleTriggerMessage)
+            .font(.caption)
+            .foregroundStyle(.orange)
+        } else if (draft.triggerButton ?? model.triggerButton) == .trackpad,
+          !model.isTrackpadGestureEnabled
+        {
+          Text(String(localized: "Enable trackpad gestures in Settings to use this trigger."))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
         if let triggerConflictMessage {
           Label(
             triggerConflictMessage,
@@ -267,7 +262,7 @@ struct GestureRecorderSheet: View {
   }
 
   private func updateScope(_ scope: AppScope) {
-    appScope = scope
+    draft.appScope = scope
     training.setAppScope(scope)
     points.removeAll(keepingCapacity: true)
     feedback = String(
@@ -313,10 +308,6 @@ struct GestureRecorderSheet: View {
           triggerButtonMenu
 
           TriggerButtonRecorderView(model: model) { button in
-            if deviceScope == .trackpad {
-              deviceScope = .mouse(identifier: nil)
-              training.setDeviceScope(deviceScope)
-            }
             selectTriggerButton(button)
           }
           .frame(width: 170, alignment: .leading)
@@ -336,7 +327,7 @@ struct GestureRecorderSheet: View {
   private var triggerButtonMenu: some View {
     SettingsAlignedSelectionMenu(
       title: triggerButtonSummary,
-      selection: triggerButton,
+      selection: draft.triggerButton,
       options: triggerButtonOptions,
       onSelect: selectTriggerButton
     )
@@ -345,7 +336,7 @@ struct GestureRecorderSheet: View {
   private var deviceScopeMenu: some View {
     SettingsAlignedSelectionMenu(
       title: deviceScopeSummary,
-      selection: deviceScope,
+      selection: draft.deviceScope,
       options: deviceScopeOptions,
       onSelect: selectDeviceScope
     )
@@ -376,7 +367,7 @@ struct GestureRecorderSheet: View {
         .trackpad
       )
     )
-    if let customButton = triggerButton,
+    if let customButton = draft.triggerButton,
       customButton != .trackpad,
       !GestureTriggerButton.commonPresets.contains(customButton)
     {
@@ -396,7 +387,7 @@ struct GestureRecorderSheet: View {
       (String(localized: "Mouse"), .mouse(identifier: nil)),
       (String(localized: "Trackpad"), .trackpad),
     ]
-    if case .mouse(let identifier?) = deviceScope {
+    if case .mouse(let identifier?) = draft.deviceScope {
       options.append((identifier, .mouse(identifier: identifier)))
     }
     return options
@@ -421,22 +412,20 @@ struct GestureRecorderSheet: View {
       .adaptiveGlassButtonStyle()
 
       Button(String(localized: "Save Gesture")) {
-        onSave(
-          GestureMappingDraft(
-            name: trimmedName,
-            templates: training.templates,
-            action: action,
-            secondaryAction: secondaryAction,
-            appScope: appScope,
-            triggerButton: triggerButton,
-            category: initialCategory,
-            applicationGroupID: applicationGroupID,
-            repeatModeEnabled: initialRepeatModeEnabled,
-            deviceScope: deviceScope,
-            isEnabled: initialIsEnabled
-          )
-        )
-        dismiss()
+        var recording = draft
+        recording.name = trimmedName
+        recording.templates = training.templates
+        isSaving = true
+        Task { @MainActor in
+          defer { isSaving = false }
+          if await onSave(recording) {
+            dismiss()
+          } else {
+            saveError =
+              model.triggerConfigurationError ?? model.mappingStoreError
+              ?? String(localized: "Gesture changes could not be saved.")
+          }
+        }
       }
       .adaptiveGlassButtonStyle(prominent: true)
       .keyboardShortcut(.defaultAction)
@@ -510,25 +499,35 @@ struct GestureRecorderSheet: View {
   }
 
   private var trimmedName: String {
-    name.trimmingCharacters(in: .whitespacesAndNewlines)
+    draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
+  }
+
+  private var isNameTooLong: Bool {
+    trimmedName.utf8.count > MappingStoreLimits().maximumNameLength
+  }
+
+  private var inputIsCompatible: Bool {
+    (draft.triggerButton ?? model.triggerButton).supports(
+      draft.inputVariant, device: draft.deviceScope)
   }
 
   private var canSave: Bool {
     training.phase == .readyToSave
-      && !trimmedName.isEmpty
-      && action.isValid
-      && (secondaryAction?.isValid ?? true)
+      && inputIsCompatible
+      && !trimmedName.isEmpty && !isNameTooLong
+      && draft.action.isValid
+      && (draft.secondaryAction?.isValid ?? true)
   }
 
   private var shortcutConflict: SystemShortcutConflict? {
-    guard case .keyboardShortcut(let shortcut) = action else {
+    guard case .keyboardShortcut(let shortcut) = draft.action else {
       return nil
     }
     return SystemShortcutConflictDetector().conflict(for: shortcut)
   }
 
   private var scopeSummary: String {
-    switch appScope {
+    switch draft.appScope {
     case .all:
       String(localized: "All Apps")
     case .only(let bundleIDs):
@@ -545,12 +544,12 @@ struct GestureRecorderSheet: View {
   }
 
   private var triggerButtonSummary: String {
-    triggerButton.map(triggerButtonName)
+    draft.triggerButton.map(triggerButtonName)
       ?? String(localized: "Use Global Default")
   }
 
   private var deviceScopeSummary: String {
-    switch deviceScope {
+    switch draft.deviceScope {
     case .any:
       String(localized: "Any Device")
     case .mouse(let identifier):
@@ -589,7 +588,9 @@ struct GestureRecorderSheet: View {
       return
     }
     triggerConflictMessage = nil
-    triggerButton = button
+    draft.triggerButton = button
+    draft.deviceScope = draft.deviceScope.selectingTrigger(button ?? model.triggerButton)
+    training.setDeviceScope(draft.deviceScope)
     training.setTriggerButton(button)
     points.removeAll(keepingCapacity: true)
     feedback = String(
@@ -598,12 +599,10 @@ struct GestureRecorderSheet: View {
   }
 
   private func selectDeviceScope(_ scope: InputDeviceScope) {
-    deviceScope = scope
+    draft.deviceScope = scope
     training.setDeviceScope(scope)
-    if scope == .trackpad {
-      triggerButton = .trackpad
-      training.setTriggerButton(.trackpad)
-    }
+    draft.triggerButton = scope.pairedTrigger(draft.triggerButton)
+    training.setTriggerButton(draft.triggerButton)
   }
 
   private func handleStroke(_ stroke: [GesturePoint]) {

@@ -16,6 +16,66 @@ final class PermissionCoordinatorTests: XCTestCase {
     XCTAssertEqual(coordinator.preferredMissingPane, .accessibility)
   }
 
+  func testSettingsFailuresAreReportedForAllPermissionRequests() {
+    let provider = PermissionProviderStub(diagnostics: deniedDiagnostics)
+    let coordinator = PermissionCoordinator(provider: provider)
+    provider.canOpenSettings = false
+    XCTAssertFalse(coordinator.openSystemSettings(for: .accessibility))
+    for request in [
+      coordinator.requestAccess, coordinator.requestAccessibilityAccess,
+      coordinator.requestListenEventAccess, coordinator.requestPostEventAccess,
+    ] {
+      provider.canOpenSettings = true
+      XCTAssertTrue(coordinator.openSystemSettings(for: .accessibility))
+      provider.canOpenSettings = false
+      _ = request()
+      XCTAssertFalse(coordinator.didOpenSettings)
+    }
+  }
+
+  func testHiddenGuideSkipsWindowEnumerationAndClosesWhenSettingsQuits() {
+    var tracker = PermissionDragTracking()
+    let frame = NSRect(x: 1, y: 2, width: 400, height: 600)
+    var queries = 0
+    func update(_ front: Bool, dragging: Bool = false, running: Bool = true)
+      -> PermissionDragTracking.Update
+    {
+      tracker.update(
+        elapsed: .seconds(2), isFrontmost: front, dragging: dragging,
+        isRunning: { running },
+        windowFrame: {
+          queries += 1
+          return frame
+        })
+    }
+    XCTAssertEqual(update(true), .dock(frame))
+    for _ in 0..<50 { XCTAssertEqual(update(false), .hidden) }
+    XCTAssertEqual(queries, 1)
+    XCTAssertEqual(update(false, dragging: true), .dock(frame))
+    XCTAssertEqual(update(true), .dock(frame))
+    XCTAssertEqual(update(false, running: false), .close)
+    XCTAssertEqual(queries, 3)
+  }
+
+  func testGuideFallbackRequiresForegroundAndExpires() {
+    var tracker = PermissionDragTracking()
+    func update(_ ms: Int, front: Bool = true, frame: NSRect? = nil)
+      -> PermissionDragTracking.Update
+    {
+      tracker.update(
+        elapsed: .milliseconds(ms), isFrontmost: front, dragging: false,
+        isRunning: { true }, windowFrame: { frame })
+    }
+    XCTAssertEqual(update(400), .waiting)
+    XCTAssertEqual(update(800, front: false), .hidden)
+    XCTAssertEqual(update(900), .fallback)
+    XCTAssertEqual(update(5000), .close)
+    tracker = PermissionDragTracking()
+    XCTAssertEqual(update(100, frame: .zero), .dock(.zero))
+    for _ in 0..<3 { XCTAssertEqual(update(5100), .waiting) }
+    XCTAssertEqual(update(5200), .close)
+  }
+
   func testPermissionPromptIsOnlyExplicitlyRequested() {
     let provider = PermissionProviderStub(
       diagnostics: deniedDiagnostics
@@ -213,6 +273,7 @@ final class PermissionCoordinatorTests: XCTestCase {
 @MainActor
 private final class PermissionProviderStub: PermissionProviding {
   let value: PermissionDiagnostics
+  var canOpenSettings = true
   private(set) var promptValues: [Bool] = []
   private(set) var listenRequestCount = 0
   private(set) var postRequestCount = 0
@@ -242,11 +303,11 @@ private final class PermissionProviderStub: PermissionProviding {
 
   func openAccessibilitySettings() -> Bool {
     accessibilitySettingsOpenCount += 1
-    return true
+    return canOpenSettings
   }
 
   func openInputMonitoringSettings() -> Bool {
     inputMonitoringSettingsOpenCount += 1
-    return true
+    return canOpenSettings
   }
 }
