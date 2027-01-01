@@ -188,6 +188,29 @@ final class PermissionCoordinatorTests: XCTestCase {
     )
   }
 
+  func testRefreshDetectsPermissionsGrantedInSettingsWithoutRequestingAgain() {
+    let provider = PermissionProviderStub(diagnostics: deniedDiagnostics)
+    let coordinator = PermissionCoordinator(provider: provider)
+    XCTAssertTrue(coordinator.openSystemSettings(for: .accessibility))
+    XCTAssertEqual(coordinator.refresh(), .needsUserAction)
+
+    provider.value = PermissionDiagnostics(
+      accessibilityTrusted: true,
+      listenEventAccess: false,
+      postEventAccess: true
+    )
+    XCTAssertEqual(coordinator.refresh(), .needsUserAction)
+    XCTAssertEqual(coordinator.preferredMissingPane, .inputMonitoring)
+
+    provider.value = grantedDiagnostics
+    XCTAssertEqual(coordinator.refresh(), .checking)
+    XCTAssertNil(coordinator.preferredMissingPane)
+    XCTAssertEqual(provider.promptValues, [false, false, false])
+    XCTAssertEqual(provider.listenRequestCount, 0)
+    XCTAssertEqual(provider.postRequestCount, 0)
+    XCTAssertEqual(coordinator.recordEventTapCreation(succeeded: true), .granted)
+  }
+
   func testEventTapFailureIsReportedSeparately() {
     let provider = PermissionProviderStub(
       diagnostics: grantedDiagnostics
@@ -202,7 +225,7 @@ final class PermissionCoordinatorTests: XCTestCase {
   }
 
   func testDraggableAppIconProvidesFileURLAndSupportsBackgroundDrag() throws {
-    let bundleURL = URL(fileURLWithPath: "/Applications/iGestures.app")
+    let bundleURL = URL(fileURLWithPath: "/Applications/iGestures Debug.app")
     let icon = NSImage(size: NSSize(width: 64, height: 64))
     let payload = AppBundleDragPayload(
       bundleURL: bundleURL,
@@ -214,9 +237,27 @@ final class PermissionCoordinatorTests: XCTestCase {
 
     XCTAssertTrue(view.acceptsFirstMouse(for: nil))
     let item = view.makeDraggingItem()
-    let writtenURL = try XCTUnwrap(item.item as? URL)
-    XCTAssertEqual(writtenURL, bundleURL)
+    let writer = try XCTUnwrap(item.item as? NSPasteboardWriting)
+    let fileURLString = try XCTUnwrap(
+      writer.pasteboardPropertyList(forType: .fileURL) as? String
+    )
+    XCTAssertEqual(URL(string: fileURLString), bundleURL)
     XCTAssertEqual(item.draggingFrame, NSRect(x: 0, y: 0, width: 64, height: 64))
+  }
+
+  func testAppKitCanNotifyIconOfDragStartAndEnd() {
+    let bundleURL = URL(fileURLWithPath: "/Applications/iGestures.app")
+    let view = DraggableAppIconNSView(
+      payload: AppBundleDragPayload(
+        bundleURL: bundleURL,
+        displayName: bundleURL.lastPathComponent,
+        iconImage: NSImage(size: NSSize(width: 64, height: 64))
+      )
+    )
+
+    XCTAssertTrue(view.responds(to: #selector(NSDraggingSource.draggingSession(_:willBeginAt:))))
+    XCTAssertTrue(
+      view.responds(to: #selector(NSDraggingSource.draggingSession(_:endedAt:operation:))))
   }
 
   func testSystemSettingsDockGeometryAttachesToBottomAndFlipsToTop() {
@@ -253,6 +294,19 @@ final class PermissionCoordinatorTests: XCTestCase {
     )
   }
 
+  func testDockCanOverlapSettingsWhenItFillsTheVisibleScreen() {
+    let visibleScreen = NSRect(x: 0, y: 40, width: 1_440, height: 850)
+    let settingsFrame = NSRect(x: 300, y: 40, width: 715, height: 850)
+    let dock = SystemSettingsDockGeometry.dockedBarFrame(
+      around: settingsFrame,
+      in: visibleScreen
+    )
+
+    XCTAssertEqual(dock.placement, .bottom)
+    XCTAssertTrue(visibleScreen.contains(dock.frame))
+    XCTAssertTrue(settingsFrame.intersects(dock.frame))
+  }
+
   private var deniedDiagnostics: PermissionDiagnostics {
     PermissionDiagnostics(
       accessibilityTrusted: false,
@@ -272,7 +326,7 @@ final class PermissionCoordinatorTests: XCTestCase {
 
 @MainActor
 private final class PermissionProviderStub: PermissionProviding {
-  let value: PermissionDiagnostics
+  var value: PermissionDiagnostics
   var canOpenSettings = true
   private(set) var promptValues: [Bool] = []
   private(set) var listenRequestCount = 0

@@ -286,6 +286,68 @@ final class MappingStoreTests: XCTestCase {
     }
   }
 
+  func testStaleSavePreservesExternalEditAndBackupUntilReload() async throws {
+    let first = MappingStore(directoryURL: directoryURL)
+    let second = MappingStore(directoryURL: directoryURL)
+    var latest = try makeDatabase(name: "Original")
+    try await first.save(latest)
+    var stale = try await second.load()
+    latest.mappings[0].name = "External"
+    try await first.save(latest)
+    let primary = try Data(contentsOf: first.fileURL)
+    let backup = try Data(contentsOf: first.backupURL)
+
+    stale.mappings[0].name = "Stale"
+    do {
+      try await second.save(stale)
+      XCTFail("Saving a stale copy must not overwrite an external edit")
+    } catch MappingStoreError.saveConflict {}
+    XCTAssertEqual(try Data(contentsOf: first.fileURL), primary)
+    XCTAssertEqual(try Data(contentsOf: first.backupURL), backup)
+
+    var refreshed = try await second.load()
+    XCTAssertEqual(refreshed, latest)
+    refreshed.mappings[0].name = "Retried"
+    try await second.save(refreshed)
+    let saved = try await first.load()
+    XCTAssertEqual(saved, refreshed)
+    XCTAssertEqual(try Data(contentsOf: first.backupURL), primary)
+  }
+
+  func testConcurrentStoresOnlyCommitOneEditOfTheSameVersion() async throws {
+    let first = MappingStore(directoryURL: directoryURL)
+    let second = MappingStore(directoryURL: directoryURL)
+    let original = try makeDatabase(name: "Original")
+    try await first.save(original)
+    _ = try await second.load()
+    let primary = try Data(contentsOf: first.fileURL)
+
+    let winner = try await withThrowingTaskGroup(of: String?.self) { group in
+      for (store, name) in [(first, "First"), (second, "Second")] {
+        group.addTask {
+          var edit = original
+          edit.mappings[0].name = name
+          do {
+            try await store.save(edit)
+            return name
+          } catch MappingStoreError.saveConflict {
+            return nil
+          }
+        }
+      }
+      var saved: [String] = []
+      for try await name in group {
+        if let name { saved.append(name) }
+      }
+      XCTAssertEqual(saved.count, 1)
+      return try XCTUnwrap(saved.first)
+    }
+
+    let latest = try await first.load()
+    XCTAssertEqual(latest.mappings.first?.name, winner)
+    XCTAssertEqual(try Data(contentsOf: first.backupURL), primary)
+  }
+
   func testEditingAfterImportInvalidatesUndoAcrossRelaunch() async throws {
     let store = MappingStore(directoryURL: directoryURL)
     let source = directoryURL.appendingPathComponent("import.json")

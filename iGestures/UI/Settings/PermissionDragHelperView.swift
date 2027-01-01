@@ -2,6 +2,36 @@ import AppKit
 import CoreGraphics
 import SwiftUI
 
+enum PermissionSetupGuide {
+  static let usesAppPicker: Bool = {
+    if #available(macOS 27.3, *) { return true }
+    return false
+  }()
+
+  static var openTitle: String {
+    usesAppPicker
+      ? String(localized: "Open Permission Guide")
+      : String(localized: "Open Floating Drag Guide")
+  }
+}
+
+extension PermissionSettingsPane {
+  fileprivate var systemSettingsTitle: String {
+    switch self {
+    case .accessibility:
+      if PermissionSetupGuide.usesAppPicker {
+        String(localized: "System & App Protection Override")
+      } else if #available(macOS 27.0, *) {
+        String(localized: "Device Control and Data Access")
+      } else {
+        String(localized: "Accessibility")
+      }
+    case .inputMonitoring:
+      String(localized: "Input Monitoring")
+    }
+  }
+}
+
 enum SystemSettingsDockPlacement: Equatable, Sendable {
   case bottom
   case top
@@ -72,19 +102,6 @@ enum SystemSettingsDockGeometry {
       .bottom
     )
   }
-
-  static func fallbackBarFrame(
-    in visibleScreenFrame: NSRect,
-    barHeight: CGFloat = barHeight
-  ) -> NSRect {
-    let width = min(
-      580,
-      max(320, visibleScreenFrame.width - (screenMargin * 2))
-    )
-    let x = visibleScreenFrame.midX - (width / 2)
-    let y = visibleScreenFrame.minY + 64
-    return NSRect(x: x, y: y, width: width, height: barHeight)
-  }
 }
 
 struct PermissionDragTracking {
@@ -145,12 +162,12 @@ enum SystemSettingsWindowLocator {
     guard primaryScreenHeight > 0 else { return nil }
 
     var candidateFrames: [NSRect] = []
+    var pickerBounds = NSRect.null
     for entry in windowList {
       guard
         let pid = entry[kCGWindowOwnerPID as String] as? pid_t,
         targetPIDs.contains(pid),
-        let layer = entry[kCGWindowLayer as String] as? Int,
-        layer == 0
+        let layer = entry[kCGWindowLayer as String] as? Int
       else {
         continue
       }
@@ -159,9 +176,7 @@ enum SystemSettingsWindowLocator {
       }
       guard
         let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
-        let cgBounds = CGRect(dictionaryRepresentation: boundsDict),
-        cgBounds.width >= 360,
-        cgBounds.height >= 260
+        let cgBounds = CGRect(dictionaryRepresentation: boundsDict)
       else {
         continue
       }
@@ -169,12 +184,22 @@ enum SystemSettingsWindowLocator {
         fromCGWindowBounds: cgBounds,
         primaryScreenHeight: primaryScreenHeight
       )
-      if cgBounds.width >= 480 && cgBounds.height >= 320 {
+      if PermissionSetupGuide.usesAppPicker, layer >= 0,
+        frame.width >= 100, frame.height >= 50
+      {
+        // The picker and confirmation can extend past the main window.
+        pickerBounds = pickerBounds.union(frame)
+      }
+      guard layer == 0, frame.width >= 360, frame.height >= 260 else { continue }
+      if !PermissionSetupGuide.usesAppPicker, frame.width >= 480, frame.height >= 320 {
         return frame
       }
       candidateFrames.append(frame)
     }
 
+    if PermissionSetupGuide.usesAppPicker, !candidateFrames.isEmpty {
+      return pickerBounds
+    }
     return candidateFrames.max {
       ($0.width * $0.height) < ($1.width * $1.height)
     }
@@ -243,6 +268,7 @@ final class DraggableAppIconNSView: NSView, NSDraggingSource {
   private var mouseDownEvent: NSEvent?
   private var mouseDownLocation: NSPoint = .zero
   private(set) var isDragging = false
+  private weak var dragPanel: PermissionDragHelperPanel?
   private var trackingArea: NSTrackingArea?
 
   init(payload: AppBundleDragPayload) {
@@ -368,9 +394,22 @@ final class DraggableAppIconNSView: NSView, NSDraggingSource {
 
   func draggingSession(
     _ session: NSDraggingSession,
+    willBeginAt screenPoint: NSPoint
+  ) {
+    // Leave the entire drop area available even if System Settings moves during the drag.
+    dragPanel = window as? PermissionDragHelperPanel
+    dragPanel?.ignoresMouseEvents = true
+    dragPanel?.alphaValue = 0
+  }
+
+  func draggingSession(
+    _ session: NSDraggingSession,
     endedAt screenPoint: NSPoint,
     operation: NSDragOperation
   ) {
+    dragPanel?.alphaValue = 1
+    dragPanel?.ignoresMouseEvents = false
+    dragPanel = nil
     isDragging = false
     mouseDownEvent = nil
     needsDisplay = true
@@ -387,7 +426,7 @@ final class DraggableAppIconNSView: NSView, NSDraggingSource {
       String(
         format: String(
           localized:
-            "Draggable %@ application icon. Drag into System Settings to grant permission."
+            "Draggable %@ application icon. Add it in System Settings, then turn on its switch."
         ),
         payload.displayName
       )
@@ -535,27 +574,36 @@ struct PermissionDragQuickCard: View {
     let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
     HStack(alignment: .center, spacing: compact ? 14 : 16) {
-      DraggableAppIconWell(
-        payload: dragPayload,
-        iconSize: compact ? 48 : 56,
-        showsBundleBadge: !compact
-      ) { _ in
-        schedulePostDragRefresh()
+      if PermissionSetupGuide.usesAppPicker {
+        Image(nsImage: dragPayload.iconImage)
+          .resizable()
+          .frame(width: compact ? 42 : 52, height: compact ? 42 : 52)
+          .accessibilityHidden(true)
+      } else {
+        DraggableAppIconWell(
+          payload: dragPayload,
+          iconSize: compact ? 48 : 56,
+          showsBundleBadge: !compact
+        ) { _ in
+          schedulePostDragRefresh()
+        }
       }
 
       VStack(alignment: .leading, spacing: compact ? 6 : 8) {
-        Text(String(localized: "Drag Icon to Grant Permission"))
+        Text(String(localized: "Add iGestures to the Permission List"))
           .font(compact ? .callout.weight(.semibold) : .headline)
 
-        Text(
-          String(
-            localized:
-              "Drag the iGestures icon straight into the Accessibility or Input Monitoring list in System Settings."
-          )
-        )
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .fixedSize(horizontal: false, vertical: true)
+        Text(setupInstructions)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .fixedSize(horizontal: false, vertical: true)
+
+        if PermissionSetupGuide.usesAppPicker {
+          Text(String(localized: "In the file chooser, press ⇧⌘G and paste the copied app path."))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+        }
 
         ViewThatFits(in: .horizontal) {
           HStack(spacing: 8) {
@@ -589,12 +637,18 @@ struct PermissionDragQuickCard: View {
       )
     } label: {
       Label(
-        String(localized: "Open Floating Drag Guide"),
+        PermissionSetupGuide.openTitle,
         systemImage: "macwindow.on.rectangle"
       )
     }
     .controlSize(.small)
     .adaptiveGlassButtonStyle(prominent: true)
+
+    if PermissionSetupGuide.usesAppPicker {
+      CopyPermissionAppPathButton()
+        .controlSize(.small)
+        .adaptiveGlassButtonStyle()
+    }
 
     Button {
       model.revealApplicationInFinder()
@@ -606,6 +660,22 @@ struct PermissionDragQuickCard: View {
     }
     .controlSize(.small)
     .adaptiveGlassButtonStyle()
+  }
+
+  private var setupInstructions: String {
+    if PermissionSetupGuide.usesAppPicker {
+      return String(
+        format: String(
+          localized:
+            "In System Settings, click + and select %@ under Recently Requested or Choose App. Follow the system prompts. If the app is already listed, check its switch."
+        ),
+        dragPayload.displayName
+      )
+    }
+    return String(
+      localized:
+        "Drag the icon into the permission list in System Settings. If it doesn't appear, click + and select the current app. Turn on its switch once it is listed."
+    )
   }
 
   private var dragPayload: AppBundleDragPayload {
@@ -628,6 +698,40 @@ struct PermissionDragQuickCard: View {
   }
 }
 
+private struct CopyPermissionAppPathButton: View {
+  var iconOnly = false
+
+  @State private var copied = false
+
+  private var title: String {
+    copied ? String(localized: "App Path Copied") : String(localized: "Copy App Path")
+  }
+
+  var body: some View {
+    Button {
+      let pasteboard = NSPasteboard.general
+      pasteboard.clearContents()
+      copied = pasteboard.setString(Bundle.main.bundleURL.path, forType: .string)
+    } label: {
+      let symbol = copied ? "checkmark" : "document.on.document"
+      if iconOnly {
+        Image(systemName: symbol)
+          .font(.callout)
+          .frame(width: 24, height: 24)
+      } else {
+        Label(title, systemImage: symbol)
+      }
+    }
+    .help(title)
+    .accessibilityLabel(title)
+    .task(id: copied) {
+      guard copied else { return }
+      try? await Task.sleep(for: .seconds(2))
+      if !Task.isCancelled { copied = false }
+    }
+  }
+}
+
 struct PermissionDragHelperView: View {
   @ObservedObject var model: AppModel
   @ObservedObject var state: PermissionDragHelperState
@@ -641,6 +745,8 @@ struct PermissionDragHelperView: View {
     Group {
       if !model.hasMissingPermissions && state.autoCloseOnGrant {
         grantedStrip
+      } else if PermissionSetupGuide.usesAppPicker {
+        pickerStrip
       } else {
         dragStrip
       }
@@ -671,10 +777,44 @@ struct PermissionDragHelperView: View {
     }
   }
 
+  private var pickerStrip: some View {
+    HStack(spacing: 8) {
+      VStack(alignment: .leading, spacing: 2) {
+        Text(
+          String(
+            format: String(localized: "+ Choose %@"),
+            Bundle.main.bundleURL.lastPathComponent
+          )
+        )
+        .font(.callout.weight(.semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+
+        Text(String(localized: "Confirm or check the switch."))
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+
+        Text(String(localized: "File chooser: ⇧⌘G, then paste."))
+          .font(.caption2)
+          .foregroundStyle(.secondary)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+
+      VStack(alignment: .leading, spacing: 0) { paneButtons }
+        .fixedSize(horizontal: true, vertical: false)
+
+      utilityButtons
+    }
+  }
+
   private var dragStrip: some View {
-    HStack(spacing: 12) {
+    let payload = dragPayload
+    let title = String(format: String(localized: "Drag %@"), payload.displayName)
+    let subtitle = String(localized: "Or use +. Turn on the switch.")
+
+    return HStack(spacing: 8) {
       DraggableAppIconWell(
-        payload: dragPayload,
+        payload: payload,
         iconSize: 42,
         paddingAmount: 5,
         showsBundleBadge: false,
@@ -683,45 +823,43 @@ struct PermissionDragHelperView: View {
         schedulePostDragRefresh()
       }
 
-      ViewThatFits(in: .horizontal) {
-        instructions(title: dockedInstructionTitle, subtitle: dockedInstructionSubtitle)
-          .fixedSize(horizontal: true, vertical: false)
-        instructions(
-          title: state.activePane == .accessibility
-            ? String(localized: "Accessibility") : String(localized: "Input Monitoring"),
-          subtitle: String(localized: "Drag the icon into the list"))
-      }
-      .help(dockedInstructionTitle + "\n" + dockedInstructionSubtitle)
-      .frame(maxWidth: .infinity, alignment: .leading)
+      instructions(title: title, subtitle: subtitle)
+        .help(title + "\n" + subtitle)
+        .frame(maxWidth: .infinity, alignment: .leading)
 
       panePills
 
-      HStack(spacing: 4) {
-        Button {
-          model.revealApplicationInFinder()
-        } label: {
-          Image(systemName: "folder")
-            .font(.callout)
-            .frame(width: 24, height: 24)
-        }
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        .help(String(localized: "Show in Finder"))
-        .accessibilityLabel(String(localized: "Show in Finder"))
-
-        Button {
-          onClose()
-        } label: {
-          Image(systemName: "xmark")
-            .font(.caption.weight(.semibold))
-            .frame(width: 24, height: 24)
-        }
-        .buttonStyle(.borderless)
-        .foregroundStyle(.secondary)
-        .help(String(localized: "Close"))
-        .accessibilityLabel(String(localized: "Close"))
-      }
+      utilityButtons
     }
+  }
+
+  private var utilityButtons: some View {
+    HStack(spacing: 4) {
+      if PermissionSetupGuide.usesAppPicker {
+        CopyPermissionAppPathButton(iconOnly: true)
+      }
+      Button {
+        model.revealApplicationInFinder()
+      } label: {
+        Image(systemName: "folder")
+          .font(.callout)
+          .frame(width: 24, height: 24)
+      }
+      .help(String(localized: "Show in Finder"))
+      .accessibilityLabel(String(localized: "Show in Finder"))
+
+      Button {
+        onClose()
+      } label: {
+        Image(systemName: "xmark")
+          .font(.caption.weight(.semibold))
+          .frame(width: 24, height: 24)
+      }
+      .help(String(localized: "Close"))
+      .accessibilityLabel(String(localized: "Close"))
+    }
+    .buttonStyle(.borderless)
+    .foregroundStyle(.secondary)
   }
 
   private func instructions(title: String, subtitle: String) -> some View {
@@ -737,7 +875,7 @@ struct PermissionDragHelperView: View {
 
         Text(title)
           .font(.callout.weight(.semibold))
-          .lineLimit(1)
+          .lineLimit(2)
           .minimumScaleFactor(0.88)
       }
 
@@ -747,6 +885,7 @@ struct PermissionDragHelperView: View {
         .lineLimit(1)
         .minimumScaleFactor(0.88)
     }
+    .fixedSize(horizontal: false, vertical: true)
   }
 
   private var panePills: some View {
@@ -756,18 +895,19 @@ struct PermissionDragHelperView: View {
         .background(Capsule().fill(Color.primary.opacity(0.06)))
         .fixedSize(horizontal: true, vertical: false)
       VStack(alignment: .leading, spacing: 0) { paneButtons }
+        .fixedSize(horizontal: true, vertical: false)
     }
   }
 
   @ViewBuilder private var paneButtons: some View {
     panePillButton(
       pane: .accessibility,
-      title: String(localized: "Accessibility"),
+      title: PermissionSettingsPane.accessibility.systemSettingsTitle,
       isGranted: isAccessibilityPaneGranted
     )
     panePillButton(
       pane: .inputMonitoring,
-      title: String(localized: "Input Monitoring"),
+      title: PermissionSettingsPane.inputMonitoring.systemSettingsTitle,
       isGranted: isInputMonitoringPaneGranted
     )
   }
@@ -854,31 +994,6 @@ struct PermissionDragHelperView: View {
     model.permissionDiagnostics.listenEventAccess
   }
 
-  private var dockedInstructionTitle: String {
-    switch (state.activePane, state.dockPlacement) {
-    case (.accessibility, .bottom):
-      String(localized: "Drag icon up into Accessibility")
-    case (.accessibility, .top):
-      String(localized: "Drag icon down into Accessibility")
-    case (.inputMonitoring, .bottom):
-      String(localized: "Drag icon up into Input Monitoring")
-    case (.inputMonitoring, .top):
-      String(localized: "Drag icon down into Input Monitoring")
-    }
-  }
-
-  private var dockedInstructionSubtitle: String {
-    if !model.hasMissingPermissions {
-      return String(
-        localized: "All permissions granted — drag again if refreshed."
-      )
-    }
-    return String(
-      localized:
-        "Drop directly into the System Settings list; re-drop if already listed."
-    )
-  }
-
   private func pollPermissionsUntilGranted() async {
     while !Task.isCancelled {
       model.refreshPermissions(recordDiagnostics: false)
@@ -899,7 +1014,7 @@ struct PermissionDragHelperView: View {
       }
       return
     }
-    if state.activePane == .accessibility,
+    if !PermissionSetupGuide.usesAppPicker, state.activePane == .accessibility,
       diagnostics.accessibilityTrusted && diagnostics.postEventAccess,
       !diagnostics.listenEventAccess
     {
@@ -934,7 +1049,9 @@ struct PermissionDragHelperView: View {
         return
       }
       onClose()
-      NSApp.activate(ignoringOtherApps: true)
+      if !PermissionSetupGuide.usesAppPicker {
+        NSApp.activate(ignoringOtherApps: true)
+      }
     }
   }
 }
@@ -959,8 +1076,8 @@ enum PermissionDragBarPanelFactory {
     panel.isOpaque = false
     panel.backgroundColor = .clear
     panel.hasShadow = true
-    panel.isFloatingPanel = true
-    panel.level = .floating
+    panel.isFloatingPanel = !PermissionSetupGuide.usesAppPicker
+    panel.level = PermissionSetupGuide.usesAppPicker ? .normal : .floating
     panel.hidesOnDeactivate = false
     panel.isMovableByWindowBackground = false
     panel.isReleasedWhenClosed = false

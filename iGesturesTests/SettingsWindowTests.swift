@@ -59,6 +59,38 @@ final class SettingsWindowTests: XCTestCase {
     }
   }
 
+  func testStaleQueuedEditsReportConflictAndRefreshBeforeRetry() async throws {
+    try await withTemporaryLibrary { model, directory in
+      let preset = try XCTUnwrap(GesturePresetLibrary.builtIn.first)
+      let savedID = await model.saveRecording(
+        .init(name: "Original", templates: [preset.template], action: preset.action))
+      let id = try XCTUnwrap(savedID)
+      let other = MappingStore(directoryURL: directory)
+      var external = try await other.load()
+      external.mappings[0].name = "External"
+      try await other.save(external)
+
+      // The last edit can equal an earlier queued edit without sharing its revision.
+      for name in ["A", "B", "A"] { model.renameMapping(id: id, name: name) }
+      let saved = await model.finishPendingWrites()
+      XCTAssertFalse(saved)
+      XCTAssertEqual(
+        model.mappingStoreError,
+        String(
+          localized: "The library changed elsewhere. Your edits were not saved. Please retry."))
+      XCTAssertEqual(model.mappings, external.mappings)
+      let unchanged = try await other.load()
+      XCTAssertEqual(unchanged, external)
+
+      model.renameMapping(id: id, name: "Retried")
+      let retried = await model.finishPendingWrites()
+      XCTAssertTrue(retried)
+      XCTAssertNil(model.mappingStoreError)
+      let latest = try await other.load()
+      XCTAssertEqual(latest.mappings.first?.name, "Retried")
+    }
+  }
+
   func testRecordingReportsDiskFailureWithoutReturningAnID() async throws {
     try await withTemporaryLibrary { model, directory in
       let file = directory.appendingPathComponent(MappingStore.defaultFileName)

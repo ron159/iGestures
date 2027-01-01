@@ -82,6 +82,11 @@ iGestures asks for macOS permissions only for the actions that need them.
 | Send shortcuts and clicks, and control the interface | Accessibility and event posting | When executing your chosen action |
 | Control System Events, Finder, Terminal, or another app | Automation | The first time an AppleScript targets that app |
 
+On macOS 27.3 or later, click **+** in the relevant System Settings list and select
+the running copy of iGestures. The permission guide can copy its app path for
+you to paste after pressing **⇧⌘G** in the file chooser. Follow the system
+prompts. If the app is already listed, check its switch.
+
 ## Install
 
 ### Option 1: Download a release

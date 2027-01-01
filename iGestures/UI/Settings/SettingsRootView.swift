@@ -1780,7 +1780,10 @@ struct PermissionsSettingsView: View {
       if missingPermissionCount > 0
         || model.eventTapState == .failedToCreateTap
       {
-        Section(String(localized: "Quick Drag Setup")) {
+        Section(
+          PermissionSetupGuide.usesAppPicker
+            ? String(localized: "Permission Setup") : String(localized: "Quick Drag Setup")
+        ) {
           PermissionDragQuickCard(model: model, showsContainer: false)
         }
       }
@@ -1841,7 +1844,7 @@ struct PermissionsSettingsView: View {
           Button(String(localized: "Check Again")) {
             model.refreshPermissions()
           }
-          Button(String(localized: "Open Floating Drag Guide")) {
+          Button(PermissionSetupGuide.openTitle) {
             model.openPermissionSettings(
               model.preferredMissingPermissionPane,
               showDragHelper: true

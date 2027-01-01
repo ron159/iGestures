@@ -295,29 +295,26 @@ private final class SettingsWindowController:
             ).isEmpty
           }, windowFrame: { SystemSettingsWindowLocator.currentWindowFrame() })
         var interval = Duration.milliseconds(60)
+        var canShowPanel = false
         switch update {
         case .close:
           self.closePermissionDragHelper()
           return
         case .hidden:
-          if panel.isVisible { panel.orderOut(nil) }
           lastFrame = nil
           interval = .milliseconds(400)
-        case .waiting:
-          break
+        case .waiting, .fallback:
+          lastFrame = nil
         case .dock(let frame):
           if frame == lastFrame && !dragging { interval = .milliseconds(150) }
           lastFrame = frame
-          self.dockPermissionDragHelper(panel, to: frame)
-        case .fallback:
-          if let screen = NSScreen.main ?? NSScreen.screens.first {
-            self.applyFrameIfNeeded(
-              SystemSettingsDockGeometry.fallbackBarFrame(in: screen.visibleFrame), to: panel)
-          }
+          canShowPanel = self.dockPermissionDragHelper(panel, to: frame)
         }
-        if lastFrame != nil || update == .fallback {
+        if canShowPanel {
           self.applyAppearance(to: panel)
           if !panel.isVisible { panel.orderFrontRegardless() }
+        } else if panel.isVisible && !dragging {
+          panel.orderOut(nil)
         }
         if self.permissionDragHelperState.isVisible != panel.isVisible {
           self.permissionDragHelperState.isVisible = panel.isVisible
@@ -330,22 +327,26 @@ private final class SettingsWindowController:
   private func dockPermissionDragHelper(
     _ window: NSWindow,
     to settingsFrame: NSRect
-  ) {
+  ) -> Bool {
     let center = NSPoint(x: settingsFrame.midX, y: settingsFrame.midY)
     let screen =
       NSScreen.screens.first(where: { $0.frame.contains(center) })
       ?? NSScreen.main
       ?? NSScreen.screens.first
-    guard let visibleFrame = screen?.visibleFrame else { return }
+    guard let visibleFrame = screen?.visibleFrame else { return false }
 
     let (targetFrame, placement) = SystemSettingsDockGeometry.dockedBarFrame(
       around: settingsFrame,
       in: visibleFrame
     )
+    guard visibleFrame.contains(targetFrame), !targetFrame.intersects(settingsFrame) else {
+      return false
+    }
     if permissionDragHelperState.dockPlacement != placement {
       permissionDragHelperState.dockPlacement = placement
     }
     applyFrameIfNeeded(targetFrame, to: window)
+    return true
   }
 
   private func applyFrameIfNeeded(_ target: NSRect, to window: NSWindow) {

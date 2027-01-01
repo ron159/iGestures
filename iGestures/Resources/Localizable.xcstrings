@@ -7541,22 +7541,142 @@
         }
       }
     },
-    "Drag Icon to Grant Permission": {
+    "Add iGestures to the Permission List": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "拖动图标授予权限"
+            "value": "将 iGestures 添加到权限列表"
           }
         }
       }
     },
-    "Drag the iGestures icon straight into the Accessibility or Input Monitoring list in System Settings.": {
+    "Open Permission Guide": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "将 iGestures 图标直接拖入“系统设置”的“辅助功能”或“输入监控”列表中。"
+            "value": "打开权限引导"
+          }
+        }
+      }
+    },
+    "Permission Setup": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "权限设置"
+          }
+        }
+      }
+    },
+    "System & App Protection Override": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "系统与 App 保护覆盖"
+          }
+        }
+      }
+    },
+    "Device Control and Data Access": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "设备控制和数据访问"
+          }
+        }
+      }
+    },
+    "Copy App Path": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制 App 路径"
+          }
+        }
+      }
+    },
+    "App Path Copied": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已复制 App 路径"
+          }
+        }
+      }
+    },
+    "+ Choose %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "+ 选择 %@"
+          }
+        }
+      }
+    },
+    "Confirm or check the switch.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按提示确认，或检查开关。"
+          }
+        }
+      }
+    },
+    "File chooser: ⇧⌘G, then paste.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在文件选择器中按 ⇧⌘G，再粘贴路径。"
+          }
+        }
+      }
+    },
+    "In the file chooser, press ⇧⌘G and paste the copied app path.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在文件选择器中按 ⇧⌘G，再粘贴复制的 App 路径。"
+          }
+        }
+      }
+    },
+    "In System Settings, click + and select %@ under Recently Requested or Choose App. Follow the system prompts. If the app is already listed, check its switch.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在“系统设置”中点“+”，从“最近请求”或“选取 App”中选择 %@，再按系统提示确认。若已列出，请检查对应开关。"
+          }
+        }
+      }
+    },
+    "Drag the icon into the permission list in System Settings. If it doesn't appear, click + and select the current app. Turn on its switch once it is listed.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将图标拖入“系统设置”的权限列表。若未出现，请点“+”并选择当前应用。列出后打开对应开关。"
+          }
+        }
+      }
+    },
+    "Drag %@": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "拖动 %@"
           }
         }
       }
@@ -7591,12 +7711,12 @@
         }
       }
     },
-    "Draggable %@ application icon. Drag into System Settings to grant permission.": {
+    "Draggable %@ application icon. Add it in System Settings, then turn on its switch.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "可拖动的 %@ 应用图标。拖入“系统设置”以授予权限。"
+            "value": "可拖动的 %@ 应用图标。请在“系统设置”中添加应用，再打开对应开关。"
           }
         }
       }
@@ -7711,62 +7831,12 @@
         }
       }
     },
-    "Drag icon up into Accessibility": {
+    "Or use +. Turn on the switch.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "拖动图标到上方「辅助功能」列表"
-          }
-        }
-      }
-    },
-    "Drag icon down into Accessibility": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "拖动图标到下方「辅助功能」列表"
-          }
-        }
-      }
-    },
-    "Drag icon up into Input Monitoring": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "拖动图标到上方「输入监控」列表"
-          }
-        }
-      }
-    },
-    "Drag icon down into Input Monitoring": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "拖动图标到下方「输入监控」列表"
-          }
-        }
-      }
-    },
-    "Drop directly into the System Settings list; re-drop if already listed.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "直接拖入系统设置列表松开；已有条目可再次拖入更新。"
-          }
-        }
-      }
-    },
-    "All permissions granted — drag again if refreshed.": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "权限已全部授予；若刚重新编译，可再次拖入刷新。"
+            "value": "也可点“+”。添加后打开开关。"
           }
         }
       }
@@ -7837,16 +7907,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法打开系统设置。请手动打开“隐私与安全性”。"
-          }
-        }
-      }
-    },
-    "Drag the icon into the list": {
-      "localizations": {
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "将图标拖入列表"
           }
         }
       }
@@ -8027,6 +8087,16 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换配置"
+          }
+        }
+      }
+    },
+    "The library changed elsewhere. Your edits were not saved. Please retry.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "手势库已在其他地方修改，本次更改未保存。请核对后重试。"
           }
         }
       }

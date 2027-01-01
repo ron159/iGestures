@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 // A newer format may change the entire payload, including required keys.
@@ -79,6 +80,7 @@ public enum MappingStoreError: Error, Equatable, Sendable {
   case incompatibleTrigger
   case invalidContextCondition
   case invalidData
+  case saveConflict
   case importPreviewOutdated
   case recoveryFailed
   case fileSystemFailure
@@ -314,16 +316,16 @@ public actor MappingStore {
 
   public func save(_ newDatabase: GestureDatabase) throws {
     try validateInputChanges(newDatabase, preserving: database)
-    try persist(newDatabase)
-    // Restoring the pre-import snapshot would now erase an unrelated edit.
-    try? removeIfPresent(importUndoURL)
-  }
-
-  private func persist(_ newDatabase: GestureDatabase) throws {
     try validateContents(newDatabase)
     let data = try encode(newDatabase)
-    try writePrimary(data, preserveCurrentAsBackup: true)
+    do {
+      try writePrimary(data, preserveCurrentAsBackup: true, expectedCurrent: database)
+    } catch MappingStoreError.importPreviewOutdated {
+      throw MappingStoreError.saveConflict
+    }
     database = newDatabase
+    // Restoring the pre-import snapshot would now erase an unrelated edit.
+    try? removeIfPresent(importUndoURL)
   }
 
   @discardableResult
@@ -1636,6 +1638,13 @@ public actor MappingStore {
   ) throws {
     try ensureDirectoryExists()
     let directoryURL = fileURL.deletingLastPathComponent()
+    // The primary file is replaced on each save. Lock its stable parent across
+    // the version check, shared staging files and replacement in all instances.
+    let directory = open(directoryURL.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+    guard directory >= 0 else { throw MappingStoreError.fileSystemFailure }
+    defer { close(directory) }
+    guard flock(directory, LOCK_EX) == 0 else { throw MappingStoreError.fileSystemFailure }
+
     let pendingURL = directoryURL.appendingPathComponent(
       ".gesture-mappings.pending",
       isDirectory: false

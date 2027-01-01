@@ -2274,7 +2274,7 @@ final class AppModel: ObservableObject {
           )
         }
       } catch MappingStoreError.importPreviewOutdated {
-        await refreshAfterImportConflict(mappingStore)
+        await refreshAfterMappingConflict(mappingStore)
         mappingStoreError = String(
           localized: "The gesture library changed. Preview the import again.")
       } catch MappingStoreError.incompatibleTrigger {
@@ -2291,10 +2291,14 @@ final class AppModel: ObservableObject {
     pendingImport = nil
   }
 
-  private func refreshAfterImportConflict(_ store: MappingStore) async {
-    if let current = try? await store.load(), current != database {
-      install(current)
+  private func refreshAfterMappingConflict(_ store: MappingStore) async {
+    let current: GestureDatabase
+    do {
+      current = try await store.load()
+    } catch {
+      current = await store.currentDatabase()
     }
+    if current != database { install(current) }
     canUndoLastImport = await store.canUndoLastImport()
   }
 
@@ -2320,7 +2324,7 @@ final class AppModel: ObservableObject {
           localized: "The last import was undone."
         )
       } catch MappingStoreError.importPreviewOutdated {
-        await refreshAfterImportConflict(mappingStore)
+        await refreshAfterMappingConflict(mappingStore)
         mappingStoreError = String(localized: "The last import could not be undone.")
       } catch {
         mappingStoreError = String(
@@ -2642,6 +2646,7 @@ final class AppModel: ObservableObject {
 
     install(updatedDatabase)
 
+    let revision = mappingRevision
     let previousTask = persistenceTask
     persistenceTask = Task { @MainActor [weak self] in
       await previousTask?.value
@@ -2657,14 +2662,22 @@ final class AppModel: ObservableObject {
           ]
         )
       } catch {
-        guard let self, database == updatedDatabase else { return }
-        let persistedDatabase = await mappingStore.currentDatabase()
-        guard database == updatedDatabase else { return }
+        guard let self, mappingRevision == revision else { return }
+        if case MappingStoreError.saveConflict = error {
+          // Only the last queued edit can advance the store's baseline.
+          let wasReplacing = isReplacingMappings
+          isReplacingMappings = true
+          defer { isReplacingMappings = wasReplacing }
+          await refreshAfterMappingConflict(mappingStore)
+          mappingStoreError = String(
+            localized: "The library changed elsewhere. Your edits were not saved. Please retry.")
+        } else {
+          let persistedDatabase = await mappingStore.currentDatabase()
+          guard mappingRevision == revision else { return }
+          install(persistedDatabase)
+          mappingStoreError = String(localized: "Gesture changes could not be saved.")
+        }
         mappingWriteFailed = true
-        install(persistedDatabase)
-        mappingStoreError = String(
-          localized: "Gesture changes could not be saved."
-        )
         diagnosticLogger.record(
           level: .error,
           category: "storage",
